@@ -1,0 +1,274 @@
+# Pedal Tracker
+
+A managed **generator** machine for [ReBuzz](https://github.com/wasteddesign/ReBuzz),
+inspired by the BTDSys [Matilde Tracker](https://github.com/Buzztrax/buzzmachines/tree/master/Matilde).
+
+A modern, .NET-based reimagining of the classic Buzz tracker: pattern-driven
+sample playback with per-track effect commands, supporting **all bit depths
+and sample rates** the ReBuzz wavetable can hold, with high-quality
+interpolation up to a 32-tap polyphase windowed sinc.
+
+> **Status: v1.0** — feature-complete as a tracker. All standard tracker
+> effect commands implemented (`01`/`02` pitch slides, `03` portamento,
+> `04` vibrato, `09` sample offset, `0A` volume slide, `0C` set volume,
+> `0E1`/`0E2` fine pitch slides, `0E9` retrigger, `0EA`/`0EB` fine volume
+> slides, `0EC` note cut, `0ED` note delay), six interpolation modes,
+> anti-click voice handling, multisample-aware layer selection, and live
+> wavetable invalidation.
+
+---
+
+## Why managed?
+
+Matilde is a 32-bit native Buzz machine and runs fine in ReBuzz via the native
+machine bridge. Pedal Tracker is a from-scratch managed reimplementation in
+C#/.NET, which buys us:
+
+- Full 64-bit operation, no IPC bridge.
+- 32-bit float audio path throughout (ReBuzz's internal format), so 24-bit
+  source samples are *exactly* preserved.
+- Trivial build & deploy (single DLL drop into `Gear\Generators`).
+- All the audio-thread-safety patterns documented in
+  `ReBuzz_ManagedMachine_Notes.md` (no allocations on hot path, multi-track
+  note workaround for §14, atomic snapshot-based wave access).
+
+---
+
+## Pattern columns (per track)
+
+| Column | Range | Default | Notes |
+|---|---|---|---|
+| **Note** | C-0 … B-9 | (none) | piano keyboard input; `NOTE-OFF` ends the voice |
+| **Wave** | 0 … 200 | 0 = no change | wavetable slot selector with `↑↓` navigation |
+| **Volume** | 00 … FE | 80 = unity | per-track gain (0xFF = no change) |
+| **Cmd** | 00 … FE | 0 | effect command (Matilde-style) |
+| **Arg** | 00 … FE | 0 | effect command argument |
+
+## Global parameters
+
+| Parameter | Range | Default | Notes |
+|---|---|---|---|
+| **Master** | 0 … FFFE | 8000 = unity | master output gain |
+| **Interpolation** | None / Linear / Cubic / B-Spline / Sinc 16 / Sinc 32 | Cubic | also available via right-click menu |
+
+## Right-click menu
+
+- **Reset all voices** — silences every track.
+- **Reload wavetable** — clears the internal sample cache; useful after
+  editing a wave in the wavetable UI.
+- **Interpolation: …** — six choices, identical to the global parameter.
+
+---
+
+## Interpolation quality
+
+| Mode | Taps | Cost (rel.) | Best for |
+|---|---|---|---|
+| **None** | 1 | 1× | Chiptune / glitch / SID-style |
+| **Linear** | 2 | 2× | Drums / general-purpose at engine SR ≈ source SR |
+| **Cubic** *(default)* | 4 | 4× | Catmull-Rom; great all-rounder |
+| **B-Spline** | 4 | 4× | Smoother, slightly low-pass — good for pads |
+| **Sinc 16** | 16 | 16× | Polyphase windowed sinc, Blackman-Harris — high quality |
+| **Sinc 32** | 32 | 32× | Mastering quality, near-ideal anti-aliasing |
+
+The two sinc filterbanks are precomputed at construction (4096 fractional
+phases × N taps) so playback is a fixed dot-product per output sample with
+no transcendental calls on the audio thread.
+
+### Why this is "best possible"
+
+A 32-tap windowed sinc with a Blackman-Harris window yields about 92 dB of
+sidelobe rejection and a flat passband to ~95% of Nyquist. Stop-band aliasing
+products lie below the noise floor of any 16-bit mix, so for practical purposes
+this is the upper limit of what real-time sample playback can deliver. Going
+to 64 or 128 taps gives diminishing returns audible only in null tests.
+
+---
+
+## Sample bit depth & sample rate handling
+
+ReBuzz's wavetable can hold any bit depth from 8-bit through 32-bit float at
+any sample rate from a few kHz up into the hundreds. Pedal Tracker's load
+path (`Wavetable.cs`) tries the following access strategies in order:
+
+1. **`GetDataAsFloat(channel)`** — preferred, used when the layer exposes a
+   pre-converted float buffer.
+2. **`GetDataAsShort(channel)`** — 16-bit PCM (the historical Buzz default).
+3. **`GetDataAsInt(channel)` / `GetDataAs24(channel)`** — 24-bit / 32-bit
+   integer, normalised by 2³¹ so 24-bit precision is preserved.
+4. **Indexed accessor** as a last-resort fallback.
+
+All paths produce a single `WaveSnapshot` holding two normalised `float[]`
+buffers (mono samples are duplicated into both channels). The audio thread
+never sees the original storage format — bit-depth handling happens once
+on load.
+
+Sample-rate conversion is just the increment math:
+
+```
+increment = (sourceRate / engineRate) * 2^((midiNote - rootNote) / 12)
+```
+
+So a 96 kHz source on a 48 kHz engine (or vice versa) is handled by exactly
+the same code path as ordinary pitch shifting.
+
+---
+
+## Effect commands
+
+The Cmd / Arg columns dispatch tracker-style effect commands. The Cmd column
+holds the command number and Arg the argument byte — entering `0000` clears
+any active effect on that voice.
+
+Continuous effects (pitch slides, portamento, vibrato, volume slide) persist
+across rows until replaced or cleared. One-shot effects (sample offset, set
+volume) apply only on the row they appear on.
+
+| Cmd | Arg | Effect | Implemented |
+|---|---|---|---|
+| `01` | `xx` | Pitch slide **up**, `xx` in 1/16-semitone units per row (16 = 1 semi/row) | ✅ |
+| `02` | `xx` | Pitch slide **down**, same scale | ✅ |
+| `03` | `xx` | Tone portamento — slide pitch toward note column at `xx`/16 semi/row | ✅ |
+| `04` | `xy` | Vibrato — `x` speed (0–F), `y` depth (0–F, ~12.5¢ per unit) | ✅ |
+| `09` | `xx` | Sample offset — start playback at frame `xx × 256` | ✅ |
+| `0A` | `xy` | Volume slide — `x` up rate, `y` down rate per row (units of 1/64) | ✅ |
+| `0C` | `xx` | Set volume — `0x80 = unity`, `0x00 = silent`, `0xFE ≈ 2× boost` | ✅ |
+| `0E` | `1x` | Fine pitch slide up — `x` in 1/256 semitone units (one-shot) | ✅ |
+| `0E` | `2x` | Fine pitch slide down — same scale | ✅ |
+| `0E` | `9x` | Retrigger every `x` ticks while voice is sustaining | ✅ |
+| `0E` | `Ax` | Fine volume slide up — `x` in units of 1/64 (one-shot) | ✅ |
+| `0E` | `Bx` | Fine volume slide down — same scale | ✅ |
+| `0E` | `Cx` | Note cut after `x` ticks (0EC0 = cut immediately) | ✅ |
+| `0E` | `Dx` | Note delay — defer the trigger by `x` ticks | ✅ |
+
+### Effect details
+
+**`03` tone portamento** uses the note column as the *target*, not as a
+re-trigger: a row with `C-5` and `0301` slides the current pitch up toward
+C-5 at 1/16 semitone per row. A subsequent row with `0300` (or just `03`
+with no argument) keeps sliding at the previously-set speed. To cancel the
+slide before it reaches the target, set the effect to `0000`.
+
+**`04` vibrato** modulates pitch sinusoidally around the *current* pitch.
+The high nibble of the argument is speed (LFO rate), the low nibble is
+depth. Either nibble being zero preserves its previous value, so `0407`
+sets depth to 7 keeping speed, then `0480` sets speed to 8 keeping depth.
+Vibrato auto-cancels on note re-trigger and when a different effect command
+takes over.
+
+**`0A` volume slide**: the high nibble adds to volume each row, the low
+nibble subtracts. Up wins if both are non-zero. Volume is clamped to
+`[0, 2.0]` (allowing modest overdrive past unity).
+
+**`0E` extended commands** are sub-coded into the argument byte, with the
+high nibble selecting the sub-command. Fine pitch slides (`1x`, `2x`) and
+fine volume slides (`Ax`, `Bx`) are one-shot per-row variants of `01`/`02`/`0A`
+at much finer resolution. Note cut (`Cx`), delay (`Dx`) and retrigger (`9x`)
+are sub-tick-scheduled — they fire at exact sample positions inside the row,
+not just at row boundaries. Note delay reuses the same anti-click envelope
+as a normal trigger, so a delayed note on top of a still-sustaining voice
+remains click-free.
+
+Open Matilde's `mi.cpp` for the canonical reference behaviour.
+
+---
+
+## Build & install
+
+```powershell
+dotnet build PedalTracker.csproj -c Release
+```
+
+The DLL is written directly into `<BuzzDir>\Gear\Generators\`. Override the
+target with:
+
+```powershell
+dotnet build PedalTracker.csproj -c Release /p:BuzzDir="D:\MyReBuzz"
+```
+
+Restart ReBuzz to pick up the new generator.
+
+---
+
+## Audio-thread safety checklist (verified against `ReBuzz_ManagedMachine_Notes.md`)
+
+- ✅ No allocations in `Work()` (all buffers pre-allocated)
+- ✅ No LINQ / no `Song.Machines` / `Song.Wavetable` enumeration on audio thread
+- ✅ Wave snapshots are atomic reference reads
+- ✅ Sinc filterbanks built at construction, never inside `Work()`
+- ✅ Multi-track simultaneous-note workaround applied (notes §14)
+- ✅ `MasterInfo` accessed only inside `Work()` and setters
+- ✅ Tick-edge detection via `PosInTick` (notes §13)
+- ✅ Bit-depth conversion happens once at sample-load time, never during playback
+
+> **Note on wavetable access:** snapshots are constructed inside parameter
+> setters, which technically run on the audio thread. The mitigation is
+> that snapshots are only built once per slot — subsequent reads are
+> reference loads on a `ConcurrentDictionary<int, WaveSnapshot[]>`. Live
+> edits to a cached wave clear the snapshot via the wave's
+> `PropertyChanged` event so the next note re-builds the snapshot, again
+> only once.
+
+---
+
+## Files
+
+| File | Purpose |
+|---|---|
+| `PedalTracker.csproj` | .NET 10 / x64 project; output to `Gear\Generators` |
+| `PedalTracker.cs` | Machine class, parameters, setters, `Work()`, context menu |
+| `Voice.cs` | Per-track voice state + per-sample render loop |
+| `Interpolation.cs` | Six interpolation kernels incl. polyphase sinc tables |
+| `Wavetable.cs` | `IWave` / `IWaveLayer` snapshot loader, multi-layer aware |
+
+---
+
+## Roadmap
+
+### v1.0 — what's in this release
+
+**Audio engine**
+- 32-bit float internal mixing throughout
+- Six interpolation modes: None, Linear, Cubic (Catmull-Rom), B-Spline, Sinc 16, Sinc 32 (polyphase windowed sinc, Blackman-Harris window, ~92 dB sidelobe rejection)
+- Forward and ping-pong looping
+- Anti-click envelope on every note-on / note-off / retrigger (~1.5 ms linear fade)
+- Multisample layer selection — picks the layer whose `RootNote` is the largest value ≤ played note
+- Sample-rate-independent playback: any source rate, any engine rate
+- All wavetable bit depths handled (Int16, Int24, Int32, Float32)
+- Live wavetable invalidation via `IWave.PropertyChanged`
+
+**Tracker effects**
+- `01` / `02` pitch slides (continuous, per-row)
+- `03` tone portamento — slide-to-note
+- `04` vibrato (sine LFO around current pitch)
+- `09` sample offset (one-shot)
+- `0A` volume slide
+- `0C` set volume (one-shot)
+- `0E1x` / `0E2x` fine pitch slides
+- `0EAx` / `0EBx` fine volume slides
+- `0E9x` retrigger
+- `0ECx` note cut
+- `0EDx` note delay
+
+**Integration**
+- Pattern-editor parameter columns: Note, Wave, Volume, Cmd, Arg
+- Right-click menu with diagnostics, test-trigger, interpolation switcher
+- `DescribeValue` populates the ReBuzz status bar with friendly effect/value descriptions
+- Audio-thread-safe wavetable access (no allocations in `Work()`)
+
+### Future versions
+
+- Per-track **Pan** parameter
+- Honor `IWave.GetEnvelope` for volume/pan envelopes set in the F9 wavetable view
+- Combined Matilde-style effects (`05` portamento+volslide, `06` vibrato+volslide)
+- Per-voice ADSR envelopes
+- MIDI keyboard input for live audition
+- Dedicated WPF Attributes window
+- Per-track VU meters
+- Sample browser integrated with the wavetable
+
+---
+
+## Licence
+
+MIT (placeholder — adjust to suit your distribution).
