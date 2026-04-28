@@ -8,13 +8,14 @@ sample playback with per-track effect commands, supporting **all bit depths
 and sample rates** the ReBuzz wavetable can hold, with high-quality
 interpolation up to a 32-tap polyphase windowed sinc.
 
-> **Status: v1.1** — feature-complete as a tracker, with two effect columns
-> per track for Matilde-style chained commands. All standard tracker effect
-> commands implemented (`01`/`02` pitch slides, `03` portamento, `04` vibrato,
-> `09` sample offset, `0A` volume slide, `0C` set volume, `0E1`/`0E2` fine
-> pitch slides, `0E9` retrigger, `0EA`/`0EB` fine volume slides, `0EC` note
-> cut, `0ED` note delay), six interpolation modes, anti-click voice handling,
-> multisample-aware layer selection, and live wavetable invalidation.
+> **Status: v1.2** — production build.  Two effect columns per track for
+> Matilde-style chained commands, verified Matilde-compatible semantics for
+> volume column (logarithmic, amplitude=(v/128)²), `09xx` sample offset
+> (proportional to sample length), wave-change volume reset, and row-edge
+> effect clearing.  Multi-track simultaneous-note delivery and dropped-setter
+> recovery via raw `pvalues` polling so loop-wrap retriggers fire reliably.
+> Six interpolation modes, anti-click voice handling, multisample-aware layer
+> selection, transport-stop fade-out, and live wavetable invalidation.
 
 ---
 
@@ -235,12 +236,21 @@ Restart ReBuzz to pick up the new generator.
 
 ## Roadmap
 
-### v1.1 — what's new in this release
+### v1.2 — what's new in this release
 
-- Two effect columns per track (`Cmd` / `Arg` plus `Cmd2` / `Arg2`)
-- `Cmd2` / `Arg2` participate in `DescribeValue` exactly like the first column
+- Verified Matilde-compatible volume curve (amplitude = (v/128)²)
+- Verified Matilde-compatible `09xx` sample offset (proportional, not absolute)
+- Wave-column change resets track volume to unity (matches Matilde's `mi.cpp`)
+- Row-edge clearing of carried effects (Matilde reads each row fresh)
+- Transport-stop fade-out via `IBuzz.Playing` polling
+- Loop-wrap kick reliability: dropped-setter recovery for Wave/Volume/Cmd/Arg
+  via `pvalues` polling from inside the Note setter (extends the §14 multi-
+  track-note workaround)
+- Row-edge detection switched from `MasterInfo.PosInTick` to
+  `Buzz.Song.PlayPosition` (more reliable under sub-tick timing)
+- Diagnostic instrumentation removed for production performance
 
-### v1.0 — feature-complete as a tracker
+### v1.1 — two effect columns per track
 
 **Audio engine**
 - 32-bit float internal mixing throughout

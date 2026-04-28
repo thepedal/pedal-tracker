@@ -124,13 +124,6 @@ namespace WDE.PedalTracker
         string _lastSnapshotResult = "(none yet)";
         string _lastTriggerResult  = "(none yet)";
 
-        // Recent-events ring buffer per track for forensic debugging — useful
-        // to catch transient issues like loop-wrap drops.  Each entry is a
-        // small descriptor of what happened on a particular setter / trigger.
-        const int EVENT_LOG_SIZE = 16;
-        readonly string[][] _eventLog;     // [track][slot]
-        readonly int[]      _eventLogPos;  // next write index per track
-
         // ── Audio scratch buffers (allocated once) ──────────────────────────
         readonly float[] _mixL = new float[8192];
         readonly float[] _mixR = new float[8192];
@@ -145,30 +138,11 @@ namespace WDE.PedalTracker
             _voices = new Voice[MAX_VOICES];
             for (int i = 0; i < MAX_VOICES; i++) _voices[i] = new Voice();
 
-            _eventLog = new string[MAX_VOICES][];
-            for (int i = 0; i < MAX_VOICES; i++) _eventLog[i] = new string[EVENT_LOG_SIZE];
-            _eventLogPos = new int[MAX_VOICES];
-
             // Precompute sinc tables eagerly on the construction thread.
             // This avoids any chance of the audio thread waiting on table
             // construction during the very first Work() call.
             Interpolation.EnsureSinc16();
             Interpolation.EnsureSinc32();
-        }
-
-        // Append a one-line forensic record to a track's ring buffer.
-        // Calls are cheap; format strings are kept short.
-        void LogEvent(int track, string what)
-        {
-            if ((uint)track >= MAX_VOICES) return;
-            int p = _eventLogPos[track];
-            int songPos = -1;
-            int pit = 0;
-            try { songPos = Buzz?.Song?.PlayPosition ?? -1; } catch { }
-            try { pit = host?.MasterInfo?.PosInTick ?? 0; } catch { }
-            _eventLog[track][p] = string.Format("w{0,5} song={1,3} pit={2,5} : {3}",
-                _workCalls, songPos, pit, what);
-            _eventLogPos[track] = (p + 1) % EVENT_LOG_SIZE;
         }
 
         // ── Finalizer ────────────────────────────────────────────────────────
@@ -228,7 +202,6 @@ namespace WDE.PedalTracker
             var v = _voices[track];
             v.PendingNote = value.Value;
             v.HasNewNote  = true;
-            LogEvent(track, $"SetNote({value.Value:X2})");
 
             // Multi-track simultaneous-note workaround AND dropped-setter
             // recovery: poll the raw pvalues dictionary for every track
@@ -255,7 +228,6 @@ namespace WDE.PedalTracker
             var v = _voices[track];
             v.PendingWave = (byte)value;
             v.HasNewWave  = true;
-            LogEvent(track, $"SetWave({value:X2})");
 
             // Pre-snapshot the wave on the calling thread (still safe – the
             // pattern-engine setter call runs before audio Work).  Subsequent
@@ -277,7 +249,6 @@ namespace WDE.PedalTracker
             var v = _voices[track];
             v.PendingVolume = (byte)value;
             v.HasNewVolume  = true;
-            LogEvent(track, $"SetVol({value:X2})");
         }
 
         // 4) Effect command — first column
@@ -323,7 +294,6 @@ namespace WDE.PedalTracker
             var v = _voices[track];
             v.PendingCmd[slot] = (byte)value;
             v.HasNewCmd[slot]  = true;
-            LogEvent(track, $"SetCmd{slot}({value:X2})");
         }
 
         void StoreArg(int track, int slot, int value)
@@ -333,7 +303,6 @@ namespace WDE.PedalTracker
             var v = _voices[track];
             v.PendingArg[slot] = (byte)value;
             v.HasNewCmd[slot]  = true;
-            LogEvent(track, $"SetArg{slot}({value:X2})");
         }
 
         // =====================================================================
@@ -566,8 +535,8 @@ namespace WDE.PedalTracker
                     }
                     else if (newRow)
                     {
-                        if (v.ActiveCmd[s] != 0)
-                            LogEvent(t, $"row-edge clear cmd{s}={v.ActiveCmd[s]:X2}/{v.ActiveArg[s]:X2}");
+                        // No fresh effect on this row → clear any leftover
+                        // continuous effect from the previous row.
                         v.ActiveCmd[s] = 0;
                         v.ActiveArg[s] = 0;
                     }
@@ -586,14 +555,9 @@ namespace WDE.PedalTracker
                         v.TargetGain        = 0f;
                         v.HasPendingTrigger = false;
                         v.PendingSnap       = null;
-                        LogEvent(t, "note-off");
                     }
                     else
                     {
-                        LogEvent(t, $"trigger nb={nb:X2} slot={v.ActiveWaveSlot} " +
-                                    $"act={v.Active} cg={v.CurrentGain:F3} " +
-                                    $"cmd0={v.ActiveCmd[0]:X2}/{v.ActiveArg[0]:X2} " +
-                                    $"cmd1={v.ActiveCmd[1]:X2}/{v.ActiveArg[1]:X2}");
                         TriggerNote(v, nb);
                     }
                 }
@@ -614,8 +578,6 @@ namespace WDE.PedalTracker
                 _lastTriggerResult = string.Format(
                     "FAIL: note {0:X2} on a track with no Wave assigned " +
                     "(put a wave number in the W column)", buzzNote);
-                LogEvent(System.Array.IndexOf(_voices, v),
-                    $"trig-FAIL no-slot nb={buzzNote:X2}");
                 return;
             }
 
@@ -629,8 +591,6 @@ namespace WDE.PedalTracker
                     _lastTriggerResult = string.Format(
                         "FAIL: note {0:X2} for wave slot {1}, snapshot unavailable. " +
                         "Last snapshot result: {2}", buzzNote, slot, _lastSnapshotResult);
-                    LogEvent(System.Array.IndexOf(_voices, v),
-                        $"trig-FAIL no-snap nb={buzzNote:X2} slot={slot}");
                     return;
                 }
             }
@@ -758,8 +718,6 @@ namespace WDE.PedalTracker
                 _lastTriggerResult = string.Format(
                     "OK (deferred): note {0:X2} (MIDI {1}) wave {2} '{3}'",
                     buzzNote, midi, slot, snap.Name);
-                LogEvent(System.Array.IndexOf(_voices, v),
-                    $"trig-deferred nb={buzzNote:X2} cg={v.CurrentGain:F3}");
                 return;
             }
 
@@ -785,8 +743,6 @@ namespace WDE.PedalTracker
             v.VibratoActive = false;     // 04 must be re-armed on new note
 
             _triggerSuccess++;
-            LogEvent(System.Array.IndexOf(_voices, v),
-                $"trig-immediate nb={buzzNote:X2} startPos={(int)startPos}");
             _lastTriggerResult = string.Format(
                 "OK: note {0:X2} (MIDI {1}) wave {2} '{3}' inc={4:F4}{5}",
                 buzzNote, midi, slot, snap.Name, v.Increment,
@@ -823,11 +779,6 @@ namespace WDE.PedalTracker
                 // stopped.  Render() deactivates each voice once its gain
                 // reaches zero.
                 StopAllVoices();
-                for (int t = 0; t < MAX_VOICES; t++) LogEvent(t, "TRANSPORT STOP");
-            }
-            else if (!_wasPlaying && nowPlaying)
-            {
-                for (int t = 0; t < MAX_VOICES; t++) LogEvent(t, "TRANSPORT START");
             }
             _wasPlaying = nowPlaying;
         }
@@ -1301,7 +1252,6 @@ namespace WDE.PedalTracker
                 {
                     v.PendingNote = (byte)pv;
                     v.HasNewNote  = true;
-                    LogEvent(t, $"PollNote({pv:X2})");
                 }
 
                 // Wave
@@ -1311,7 +1261,6 @@ namespace WDE.PedalTracker
                 {
                     v.PendingWave = (byte)pv;
                     v.HasNewWave  = true;
-                    LogEvent(t, $"PollWave({pv:X2})");
                     EnsureWaveSnapshots(pv);
                 }
 
@@ -1322,7 +1271,6 @@ namespace WDE.PedalTracker
                 {
                     v.PendingVolume = (byte)pv;
                     v.HasNewVolume  = true;
-                    LogEvent(t, $"PollVol({pv:X2})");
                 }
 
                 // Cmd / Arg slot 0
@@ -1331,14 +1279,12 @@ namespace WDE.PedalTracker
                 {
                     v.PendingCmd[0] = (byte)pv;
                     v.HasNewCmd[0]  = true;
-                    LogEvent(t, $"PollCmd0({pv:X2})");
                 }
                 if (_ownArg0PValues != null && _ownArg0PValues.TryGetValue(t, out pv) &&
                     pv != _ownArg0Param.NoValue && pv != 0xFF)
                 {
                     v.PendingArg[0] = (byte)pv;
                     v.HasNewCmd[0]  = true;     // arg implies a cmd row
-                    LogEvent(t, $"PollArg0({pv:X2})");
                 }
 
                 // Cmd / Arg slot 1
@@ -1347,14 +1293,12 @@ namespace WDE.PedalTracker
                 {
                     v.PendingCmd[1] = (byte)pv;
                     v.HasNewCmd[1]  = true;
-                    LogEvent(t, $"PollCmd1({pv:X2})");
                 }
                 if (_ownArg1PValues != null && _ownArg1PValues.TryGetValue(t, out pv) &&
                     pv != _ownArg1Param.NoValue && pv != 0xFF)
                 {
                     v.PendingArg[1] = (byte)pv;
                     v.HasNewCmd[1]  = true;
-                    LogEvent(t, $"PollArg1({pv:X2})");
                 }
             }
         }
@@ -1488,26 +1432,6 @@ namespace WDE.PedalTracker
                                 v.CurrentGain, v.TargetGain,
                                 v.HasPendingTrigger ? " (defer)" : "",
                                 v.PendingNote, v.HasNewNote, v.PendingWave, v.HasNewWave);
-            }
-
-            // Per-track event log — most recent events at the bottom.
-            sb.AppendLine("Recent events per track:");
-            for (int t = 0; t < MAX_VOICES; t++)
-            {
-                bool any = false;
-                for (int i = 0; i < EVENT_LOG_SIZE; i++)
-                {
-                    if (_eventLog[t][i] != null) { any = true; break; }
-                }
-                if (!any) continue;
-                sb.AppendFormat("  -- track {0} --\n", t);
-                int start = _eventLogPos[t];
-                for (int i = 0; i < EVENT_LOG_SIZE; i++)
-                {
-                    int idx = (start + i) % EVENT_LOG_SIZE;
-                    var line = _eventLog[t][idx];
-                    if (line != null) sb.AppendFormat("    {0}\n", line);
-                }
             }
 
             string text = sb.ToString();
