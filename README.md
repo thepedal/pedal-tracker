@@ -8,15 +8,18 @@ sample playback with per-track effect commands, supporting **all bit depths
 and sample rates** the ReBuzz wavetable can hold, with high-quality
 interpolation up to a 32-tap polyphase windowed sinc.
 
-> **Status: v1.3** — production build with Matilde Tracker pattern import.
-> Two effect columns per track for Matilde-style chained commands; verified
-> Matilde-compatible semantics for volume column (logarithmic, amplitude=(v/128)²),
-> `09xx` sample offset (proportional to sample length), wave-change volume
-> reset, and row-edge effect clearing.  Multi-track simultaneous-note delivery
-> and dropped-setter recovery via raw `pvalues` polling so loop-wrap retriggers
-> fire reliably.  Six interpolation modes, anti-click voice handling,
-> multisample-aware layer selection, transport-stop fade-out, and live
-> wavetable invalidation.
+> **Status: v1.4** — production build with multi-output per track.  Each
+> instance exposes `Master` (the summed mix) plus one stereo output per
+> active track, allowing per-track external routing and effects chains.
+> Output count tracks `TrackCount` automatically.  Master volume affects
+> only the master output; per-track outputs are dry.  All v1.3 features
+> remain: Matilde Tracker pattern import, two effect columns per track,
+> verified Matilde-compatible semantics for volume curve and `09xx` sample
+> offset, wave-change volume reset, row-edge effect clearing, multi-track
+> simultaneous-note delivery, dropped-setter recovery via raw `pvalues`
+> polling, six interpolation modes, anti-click voice handling, multisample-
+> aware layer selection, transport-stop fade-out, and live wavetable
+> invalidation.
 
 ---
 
@@ -237,9 +240,38 @@ Restart ReBuzz to pick up the new generator.
 
 ## Roadmap
 
-### v1.3 — what's new in this release
+### v1.4 — what's new in this release
 
-**Matilde import**
+**Multi-output per track**
+
+Each Pedal Tracker instance now exposes `Master` (the summed mix, output 0)
+plus one stereo output per track (outputs 1..N).  The runtime output count
+follows `TrackCount` automatically — adding a track grows the output list,
+removing one shrinks it.  ReBuzz only allocates buffers for outputs you've
+actually connected, so unused tracks cost nothing extra to render.
+
+Connect the Master output as before for the normal stereo mix.  For
+per-track routing, right-click the connection point and pick from the
+list — outputs are labelled "Master", "Track 1", "Track 2", and so on.
+Master volume only scales the master output; per-track outputs are dry,
+so external effect chains see the clean per-voice signal independent of
+the Master parameter.
+
+Implementation notes:
+
+- Switched from the single-stereo Work overload to the multi-out
+  `bool Work(IList<Sample[]> output, int n, WorkModes mode)` overload —
+  ReBuzz auto-detects which one you defined and sets `MULTI_IO` accordingly
+- Each voice renders into its own dedicated stereo scratch pair (instead
+  of a shared mix bus); the publishing step then sums them into the master
+  and copies each individually into its corresponding per-track output
+- Mono samples render as L=R (centre-panned mono) on their track output;
+  stereo samples render with their actual L/R content — matches the
+  existing master-mix behaviour
+- Channel naming via `GetChannelName(bool input, int index)` so the
+  connection menu shows readable labels
+
+### v1.3 — Matilde import
 
 Right-click any Pedal Tracker instance and pick a Matilde Tracker source
 from the list. The importer:

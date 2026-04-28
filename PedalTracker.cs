@@ -35,6 +35,13 @@ namespace WDE.PedalTracker
     //  - 1 stereo output, 0 inputs (generator)
     //  - MaxTracks defines the upper bound on pattern columns
     //  - The parameter declaration below establishes the per-track schema
+    //  - OutputCount is set to MAX_VOICES + 1 so all possible per-track
+    //    outputs exist from machine creation.  This is critical for save/
+    //    load: a song saved with connections from "Track N" must have
+    //    output slot N available the moment it's reloaded, before any
+    //    Work() runs.  ReBuzz only allocates Sample[] buffers for outputs
+    //    that have an active connection (MachineWorkInstance.cs:150-160),
+    //    so unconnected slots cost nothing.
     // ─────────────────────────────────────────────────────────────────────────
     [MachineDecl(
         Name        = "Pedal Tracker",
@@ -42,7 +49,7 @@ namespace WDE.PedalTracker
         Author      = "WDE",
         MaxTracks   = MAX_VOICES,
         InputCount  = 0,
-        OutputCount = 1)]
+        OutputCount = MAX_VOICES + 1)]      // master + one per track
     public class PedalTrackerMachine : IBuzzMachine, INotifyPropertyChanged
     {
         // ── Constants ────────────────────────────────────────────────────────
@@ -125,8 +132,23 @@ namespace WDE.PedalTracker
         string _lastTriggerResult  = "(none yet)";
 
         // ── Audio scratch buffers (allocated once) ──────────────────────────
-        readonly float[] _mixL = new float[8192];
-        readonly float[] _mixR = new float[8192];
+        // One stereo pair per track for multi-out rendering.  Each voice
+        // renders into its own scratch pair; the publishing step then sums
+        // them into the master output (out 0) and copies each track buffer
+        // into its own output (outs 1..N) when that output is connected.
+        // 2048 samples is the upper bound for a Work block (ReBuzz clamps
+        // samplesToProcess to 256, but we leave headroom in case that
+        // changes in a future ReBuzz revision).
+        const int SCRATCH_LEN = 2048;
+        readonly float[][] _trackL = AllocTrackScratch();
+        readonly float[][] _trackR = AllocTrackScratch();
+
+        static float[][] AllocTrackScratch()
+        {
+            var arr = new float[MAX_VOICES][];
+            for (int i = 0; i < MAX_VOICES; i++) arr[i] = new float[SCRATCH_LEN];
+            return arr;
+        }
 
         // ── Engine sample-rate snapshot (re-read in Work()) ─────────────────
         double _engineRate = 44100.0;
@@ -309,6 +331,24 @@ namespace WDE.PedalTracker
         // DescribeValue — populates the second status-bar panel when a
         // parameter cell is selected in the pattern editor.
         // =====================================================================
+        // Channel naming for the connection menu
+        // =====================================================================
+        // Discovered by ReBuzz via reflection (ManagedMachineHost.cs line 247):
+        //   GetChannelNameFunction = GetMethod("GetChannelName");
+        // Signature must be exactly: string GetChannelName(bool input, int index)
+        // Returning null falls back to a generic "out N" / "in N" label.
+        // index 0 → "Master", 1..N → "Track 1".."Track N" so the connect
+        // popup is self-explanatory.
+        public string GetChannelName(bool input, int index)
+        {
+            if (input) return null;            // we have no inputs
+            if (index == 0) return "Master";
+            return "Track " + index;           // 1-based for the user
+        }
+
+        // =====================================================================
+        // DescribeValue — dynamic per-parameter value text in the status bar
+        // =====================================================================
         // Discovered by ReBuzz via reflection (ManagedMachineHost.cs line 255):
         //   DescribeValueFunction = GetMethod(typeof(DescribeValueDelegate),
         //                                     "DescribeValue");
@@ -394,11 +434,29 @@ namespace WDE.PedalTracker
         }
 
         // =====================================================================
-        // Audio – Work()
+        // Audio – Work() — multi-out generator
         // =====================================================================
-        // Generator signature: bool Work(Sample[] output, int n, WorkModes mode)
-        // (no input array – generators have no audio input)
-        public bool Work(Sample[] output, int n, WorkModes mode)
+        // Multi-out generator signature: bool Work(IList<Sample[]> output, int n, WorkModes mode)
+        // ReBuzz auto-detects this overload and sets MULTI_IO on our machine.
+        //
+        // Output layout:
+        //   output[0]      — summed master mix (with master gain applied)
+        //   output[1..N]   — per-track stereo (track 0 → out[1], etc.)
+        //                    rendered dry; master gain does NOT affect these
+        //                    so external chains can use them as clean signal
+        //
+        // Stereo-vs-mono: each output is always a stereo Sample[] buffer.
+        // For mono waves, snap.R is a duplicate of snap.L (set up in
+        // WavetableAccess.SnapAll), so a mono voice writes L=R on its
+        // track output — effectively centre-panned mono.  Stereo waves
+        // write actual L/R content.  No special-casing in this loop.
+        //
+        // ReBuzz only allocates buffers for connected outputs; output[i] is
+        // null otherwise.  We always render every active voice into its own
+        // scratch L/R pair, then publish only to the connected outputs at
+        // the end of the function.  This keeps render cost independent of
+        // routing topology and avoids per-voice connection bookkeeping.
+        public bool Work(IList<Sample[]> output, int n, WorkModes mode)
         {
             if (output == null || n <= 0) return false;
             _workCalls++;
@@ -442,15 +500,38 @@ namespace WDE.PedalTracker
             // even when the audio buffer crosses a tick boundary mid-block.
             ProcessSubTickSchedules(n);
 
-            // Resize scratch buffers if needed (rare: very large audio block)
-            float[] mixL = _mixL, mixR = _mixR;
-            if (n > mixL.Length) { mixL = new float[n]; mixR = new float[n]; }
-            Array.Clear(mixL, 0, n);
-            Array.Clear(mixR, 0, n);
+            // ── Per-track render ─────────────────────────────────────────────
+            // Each voice renders into its own dedicated stereo scratch pair.
+            // Render() applies the voice's Volume and the wave's intrinsic
+            // volume (snap.Volume) inside `amp`, but we pass master=1.0 so
+            // master gain is applied later only to the master mix (out 0)
+            // and NOT to the per-track outputs.
+            Interp interp = ClampInterp(InterpParam);
+            float  master = MasterParam / 32768f;     // 0x8000 → 1.0
 
-            // Render every active voice
-            Interp interp  = ClampInterp(InterpParam);
-            float  master  = MasterParam / 32768f;     // 0x8000 → 1.0
+            // Reuse persistent scratch when block fits; allocate fresh on
+            // the rare oversized block.  Either way every track buffer
+            // starts cleared so an inactive voice contributes nothing.
+            float[][] tL = _trackL;
+            float[][] tR = _trackR;
+            if (n > SCRATCH_LEN)
+            {
+                tL = new float[MAX_VOICES][];
+                tR = new float[MAX_VOICES][];
+                for (int t = 0; t < MAX_VOICES; t++)
+                {
+                    tL[t] = new float[n];
+                    tR[t] = new float[n];
+                }
+            }
+            else
+            {
+                for (int t = 0; t < MAX_VOICES; t++)
+                {
+                    Array.Clear(tL[t], 0, n);
+                    Array.Clear(tR[t], 0, n);
+                }
+            }
 
             bool anyActive = false;
             for (int t = 0; t < MAX_VOICES; t++)
@@ -458,16 +539,46 @@ namespace WDE.PedalTracker
                 var v = _voices[t];
                 if (!v.Active) continue;
                 anyActive = true;
-                VoiceRender.Render(v, mixL, mixR, n, interp, _engineRate, master);
+                // Render with master=1.0; we apply MasterParam later to
+                // out 0 only.  Track-level Volume column already in v.Volume.
+                VoiceRender.Render(v, tL[t], tR[t], n, interp, _engineRate, 1f);
             }
 
-            // ReBuzz Sample is ±32768 floats — we render in normalised
-            // ±1.0 then scale back at the end.
+            // ── Publish to outputs ───────────────────────────────────────────
+            // ReBuzz Sample is ±32768 floats — we render in normalised ±1.0
+            // and scale at publish time.
             const float OUT_SCALE = 32768f;
-            for (int i = 0; i < n; i++)
+            int outCount = output.Count;
+
+            // Out 0 — summed master with master gain applied.
+            if (outCount > 0 && output[0] != null)
             {
-                output[i].L = mixL[i] * OUT_SCALE;
-                output[i].R = mixR[i] * OUT_SCALE;
+                var dst = output[0];
+                int copy = System.Math.Min(n, dst.Length);
+                for (int i = 0; i < copy; i++)
+                {
+                    float l = 0f, r = 0f;
+                    for (int t = 0; t < MAX_VOICES; t++) { l += tL[t][i]; r += tR[t][i]; }
+                    dst[i].L = l * master * OUT_SCALE;
+                    dst[i].R = r * master * OUT_SCALE;
+                }
+            }
+
+            // Outs 1..N — per-track dry, no master gain.
+            // outputs above (TrackCount + 1) are never allocated by ReBuzz, so
+            // outCount limits us naturally.  Still, guard against MAX_VOICES.
+            int maxTrackOut = System.Math.Min(outCount - 1, MAX_VOICES);
+            for (int t = 0; t < maxTrackOut; t++)
+            {
+                var dst = output[t + 1];
+                if (dst == null) continue;     // unconnected
+                int copy = System.Math.Min(n, dst.Length);
+                float[] sL = tL[t], sR = tR[t];
+                for (int i = 0; i < copy; i++)
+                {
+                    dst[i].L = sL[i] * OUT_SCALE;
+                    dst[i].R = sR[i] * OUT_SCALE;
+                }
             }
 
             if (anyActive) _activeRenders++;
