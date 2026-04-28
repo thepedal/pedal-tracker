@@ -13,15 +13,19 @@ namespace WDE.PedalTracker
     internal sealed class Voice
     {
         // ── Pending parameters delivered by setters, consumed by Work() ──────
+        // Cmd / Arg arrays are length 2 — one slot per effect column.
+        // Slot 0 is the "first" effect column, slot 1 is the second.
+        public const int CMD_SLOTS = 2;
+
         public byte PendingNote;       // Buzz note byte; 0 = none, 255 = off
         public bool HasNewNote;        // a SetNote was called this tick
         public byte PendingVolume;     // 0..0xFE; 0xFF = no change
         public bool HasNewVolume;
         public byte PendingWave;       // 0..max wave; 0 = no change
         public bool HasNewWave;
-        public byte PendingCmd;        // 0..0xFE
-        public byte PendingArg;
-        public bool HasNewCmd;
+        public readonly byte[] PendingCmd = new byte[CMD_SLOTS];
+        public readonly byte[] PendingArg = new byte[CMD_SLOTS];
+        public readonly bool[] HasNewCmd = new bool[CMD_SLOTS];
 
         // ── Active playback state ────────────────────────────────────────────
         public WaveSnapshot Snap;      // currently playing wave (null = silent)
@@ -38,8 +42,11 @@ namespace WDE.PedalTracker
         public float  Volume;          // 0..1 (combined wave + track volume)
 
         // ── Effect-command runtime state ─────────────────────────────────────
-        public byte   ActiveCmd;
-        public byte   ActiveArg;
+        // ActiveCmd[0] / ActiveArg[0] = first column, ActiveCmd[1] / ActiveArg[1] = second.
+        // Both slots are processed every tick by RunPerTickEffects, so two
+        // continuous effects (e.g. vibrato + volume slide) compose naturally.
+        public readonly byte[] ActiveCmd = new byte[CMD_SLOTS];
+        public readonly byte[] ActiveArg = new byte[CMD_SLOTS];
         public int    EffectSamplesAccum;   // for slides / vibrato
 
         // ── 04 vibrato state ─────────────────────────────────────────────────
@@ -96,7 +103,11 @@ namespace WDE.PedalTracker
             PendingNote = 0;     HasNewNote   = false;
             PendingVolume = 0xFF; HasNewVolume = false;
             PendingWave = 0;     HasNewWave   = false;
-            PendingCmd  = 0;     PendingArg   = 0; HasNewCmd = false;
+            for (int s = 0; s < CMD_SLOTS; s++)
+            {
+                PendingCmd[s] = 0; PendingArg[s] = 0; HasNewCmd[s] = false;
+                ActiveCmd[s]  = 0; ActiveArg[s]  = 0;
+            }
 
             Snap = null;
             ActiveWaveSlot = 0;
@@ -106,7 +117,6 @@ namespace WDE.PedalTracker
             LastNoteMidi = -1;
             Volume = 1f;
 
-            ActiveCmd = 0; ActiveArg = 0;
             EffectSamplesAccum = 0;
 
             VibratoPhase = 0; VibratoSpeed = 0; VibratoDepthCents = 0;

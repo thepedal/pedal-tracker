@@ -8,13 +8,13 @@ sample playback with per-track effect commands, supporting **all bit depths
 and sample rates** the ReBuzz wavetable can hold, with high-quality
 interpolation up to a 32-tap polyphase windowed sinc.
 
-> **Status: v1.0** — feature-complete as a tracker. All standard tracker
-> effect commands implemented (`01`/`02` pitch slides, `03` portamento,
-> `04` vibrato, `09` sample offset, `0A` volume slide, `0C` set volume,
-> `0E1`/`0E2` fine pitch slides, `0E9` retrigger, `0EA`/`0EB` fine volume
-> slides, `0EC` note cut, `0ED` note delay), six interpolation modes,
-> anti-click voice handling, multisample-aware layer selection, and live
-> wavetable invalidation.
+> **Status: v1.1** — feature-complete as a tracker, with two effect columns
+> per track for Matilde-style chained commands. All standard tracker effect
+> commands implemented (`01`/`02` pitch slides, `03` portamento, `04` vibrato,
+> `09` sample offset, `0A` volume slide, `0C` set volume, `0E1`/`0E2` fine
+> pitch slides, `0E9` retrigger, `0EA`/`0EB` fine volume slides, `0EC` note
+> cut, `0ED` note delay), six interpolation modes, anti-click voice handling,
+> multisample-aware layer selection, and live wavetable invalidation.
 
 ---
 
@@ -40,9 +40,19 @@ C#/.NET, which buys us:
 |---|---|---|---|
 | **Note** | C-0 … B-9 | (none) | piano keyboard input; `NOTE-OFF` ends the voice |
 | **Wave** | 0 … 200 | 0 = no change | wavetable slot selector with `↑↓` navigation |
-| **Volume** | 00 … FE | 80 = unity | per-track gain (0xFF = no change) |
-| **Cmd** | 00 … FE | 0 | effect command (Matilde-style) |
-| **Arg** | 00 … FE | 0 | effect command argument |
+| **Volume** | 00 … FE | 80 = unity | per-track gain, logarithmic scale (amplitude = (v/128)²); 0xFF = no change |
+| **Cmd** | 00 … FE | 0 | first effect command |
+| **Arg** | 00 … FE | 0 | argument for first effect |
+| **Cmd2** | 00 … FE | 0 | second effect command (runs alongside the first) |
+| **Arg2** | 00 … FE | 0 | argument for second effect |
+
+The two effect columns run independently every row, so any two compatible
+effects can be combined — e.g. `04` vibrato in column 1 with `0A` volume slide
+in column 2 gives a tremolo-vibrato chord stab. If both columns set the same
+continuous-state effect (two `04`s) the second-column settings win. If both
+columns apply pitch deltas (e.g. `01` and `02`) they accumulate on `CurrentMidi`
+additively. Portamento and vibrato auto-cancel only when the relevant command
+is missing from *both* columns.
 
 ## Global parameters
 
@@ -130,9 +140,9 @@ volume) apply only on the row they appear on.
 | `02` | `xx` | Pitch slide **down**, same scale | ✅ |
 | `03` | `xx` | Tone portamento — slide pitch toward note column at `xx`/16 semi/row | ✅ |
 | `04` | `xy` | Vibrato — `x` speed (0–F), `y` depth (0–F, ~12.5¢ per unit) | ✅ |
-| `09` | `xx` | Sample offset — start playback at frame `xx × 256` | ✅ |
+| `09` | `xx` | Sample offset — start at `xx`/256 of the way through the sample (Matilde semantics: 80 = midpoint, 40 = 25 %, etc). No argument starts at the end. | ✅ |
 | `0A` | `xy` | Volume slide — `x` up rate, `y` down rate per row (units of 1/64) | ✅ |
-| `0C` | `xx` | Set volume — `0x80 = unity`, `0x00 = silent`, `0xFE ≈ 2× boost` | ✅ |
+| `0C` | `xx` | Set volume — `0x80 = unity`, `0x00 = silent`, `0xFE ≈ 3.94× boost` (logarithmic, same scale as Volume column) | ✅ |
 | `0E` | `1x` | Fine pitch slide up — `x` in 1/256 semitone units (one-shot) | ✅ |
 | `0E` | `2x` | Fine pitch slide down — same scale | ✅ |
 | `0E` | `9x` | Retrigger every `x` ticks while voice is sustaining | ✅ |
@@ -225,7 +235,12 @@ Restart ReBuzz to pick up the new generator.
 
 ## Roadmap
 
-### v1.0 — what's in this release
+### v1.1 — what's new in this release
+
+- Two effect columns per track (`Cmd` / `Arg` plus `Cmd2` / `Arg2`)
+- `Cmd2` / `Arg2` participate in `DescribeValue` exactly like the first column
+
+### v1.0 — feature-complete as a tracker
 
 **Audio engine**
 - 32-bit float internal mixing throughout

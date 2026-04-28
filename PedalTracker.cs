@@ -70,15 +70,48 @@ namespace WDE.PedalTracker
         readonly Dictionary<int, (IWave wave, PropertyChangedEventHandler handler)> _waveSubs =
             new Dictionary<int, (IWave, PropertyChangedEventHandler)>();
 
-        // ── Multi-track simultaneous-note workaround (notes §14) ─────────────
+        // ── Multi-track simultaneous-note + dropped-setter workaround ────────
+        // (notes §14 + observed reality: ReBuzz's parametersChanged dict is
+        //  keyed by parameter, so when several tracks change the same param
+        //  on one row only one setter fires.  And occasionally — apparently
+        //  more often on song-loop wraps — even single-writer parameters
+        //  fail to deliver a setter call at all.  Both cases are recovered
+        //  here by polling the raw pvalues dictionary directly: pvalues
+        //  contains the value that ReBuzz wrote, before its post-tick
+        //  NoValue reset, so we can read what the pattern data was even if
+        //  no setter call was made for it.)
         IParameter _ownNoteParam;
+        IParameter _ownWaveParam;
+        IParameter _ownVolumeParam;
+        IParameter _ownCmd0Param;
+        IParameter _ownArg0Param;
+        IParameter _ownCmd1Param;
+        IParameter _ownArg1Param;
         ConcurrentDictionary<int, int> _ownNotePValues;
+        ConcurrentDictionary<int, int> _ownWavePValues;
+        ConcurrentDictionary<int, int> _ownVolumePValues;
+        ConcurrentDictionary<int, int> _ownCmd0PValues;
+        ConcurrentDictionary<int, int> _ownArg0PValues;
+        ConcurrentDictionary<int, int> _ownCmd1PValues;
+        ConcurrentDictionary<int, int> _ownArg1PValues;
 
-        // ── Per-tick gating (for effect-command processing only) ─────────────
-        // Effects fire once per pattern row at the tick edge; missing an edge
-        // isn't fatal (the next row will fire) so this is safe.  Parameter
-        // application runs every Work() instead and uses one-shot HasNew flags.
-        int _prevPosInTick = int.MaxValue;
+        // ── Per-row gating ───────────────────────────────────────────────────
+        // The previous implementation watched MasterInfo.PosInTick wrapping
+        // from a high value back to ~0.  That works *most* of the time but
+        // fails on song-level loop wraps because pit can already be small
+        // when setters fire (e.g. with sub-tick timing on, the host's
+        // MasterInfo snapshot may not reflect a clean 0).  Tracking the
+        // song's PlayPosition is far more reliable: it advances by 1 per
+        // tick and snaps to LoopStart on loop wrap — every row boundary
+        // including the loop-wrap one is a change in this value.
+        int _prevSongPos = int.MinValue;
+
+        // ── Transport state edge detection ───────────────────────────────────
+        // Tracks the previous IBuzz.Playing state so we can react to Play→Stop
+        // transitions: when the user hits the Stop button, ReBuzz stops
+        // delivering setter calls but keeps invoking Work().  Without
+        // detection the voices would just ring out indefinitely.
+        bool _wasPlaying;
 
         // ── Diagnostics ──────────────────────────────────────────────────────
         long _workCalls;
@@ -90,6 +123,13 @@ namespace WDE.PedalTracker
         long _triggerFailNoSnap;
         string _lastSnapshotResult = "(none yet)";
         string _lastTriggerResult  = "(none yet)";
+
+        // Recent-events ring buffer per track for forensic debugging — useful
+        // to catch transient issues like loop-wrap drops.  Each entry is a
+        // small descriptor of what happened on a particular setter / trigger.
+        const int EVENT_LOG_SIZE = 16;
+        readonly string[][] _eventLog;     // [track][slot]
+        readonly int[]      _eventLogPos;  // next write index per track
 
         // ── Audio scratch buffers (allocated once) ──────────────────────────
         readonly float[] _mixL = new float[8192];
@@ -105,11 +145,30 @@ namespace WDE.PedalTracker
             _voices = new Voice[MAX_VOICES];
             for (int i = 0; i < MAX_VOICES; i++) _voices[i] = new Voice();
 
+            _eventLog = new string[MAX_VOICES][];
+            for (int i = 0; i < MAX_VOICES; i++) _eventLog[i] = new string[EVENT_LOG_SIZE];
+            _eventLogPos = new int[MAX_VOICES];
+
             // Precompute sinc tables eagerly on the construction thread.
             // This avoids any chance of the audio thread waiting on table
             // construction during the very first Work() call.
             Interpolation.EnsureSinc16();
             Interpolation.EnsureSinc32();
+        }
+
+        // Append a one-line forensic record to a track's ring buffer.
+        // Calls are cheap; format strings are kept short.
+        void LogEvent(int track, string what)
+        {
+            if ((uint)track >= MAX_VOICES) return;
+            int p = _eventLogPos[track];
+            int songPos = -1;
+            int pit = 0;
+            try { songPos = Buzz?.Song?.PlayPosition ?? -1; } catch { }
+            try { pit = host?.MasterInfo?.PosInTick ?? 0; } catch { }
+            _eventLog[track][p] = string.Format("w{0,5} song={1,3} pit={2,5} : {3}",
+                _workCalls, songPos, pit, what);
+            _eventLogPos[track] = (p + 1) % EVENT_LOG_SIZE;
         }
 
         // ── Finalizer ────────────────────────────────────────────────────────
@@ -169,12 +228,14 @@ namespace WDE.PedalTracker
             var v = _voices[track];
             v.PendingNote = value.Value;
             v.HasNewNote  = true;
+            LogEvent(track, $"SetNote({value.Value:X2})");
 
-            // Multi-track simultaneous-note workaround — see notes §14.
-            // When several pattern tracks fire on the same row, only the
-            // last call's track index survives in parametersChanged.  We
-            // poll the raw pvalues here to recover the others.
-            PollSiblingNotes(track);
+            // Multi-track simultaneous-note workaround AND dropped-setter
+            // recovery: poll the raw pvalues dictionary for every track
+            // parameter so that any pattern data that didn't come through
+            // a setter call is still recovered.  See "Multi-track
+            // simultaneous-note + dropped-setter workaround" comment above.
+            PollAllPValues(track);
         }
 
         // 2) Wave selector (byte; IsWaveNumber gives the W## ↑↓ behaviour)
@@ -194,6 +255,7 @@ namespace WDE.PedalTracker
             var v = _voices[track];
             v.PendingWave = (byte)value;
             v.HasNewWave  = true;
+            LogEvent(track, $"SetWave({value:X2})");
 
             // Pre-snapshot the wave on the calling thread (still safe – the
             // pattern-engine setter call runs before audio Work).  Subsequent
@@ -215,38 +277,63 @@ namespace WDE.PedalTracker
             var v = _voices[track];
             v.PendingVolume = (byte)value;
             v.HasNewVolume  = true;
+            LogEvent(track, $"SetVol({value:X2})");
         }
 
-        // 4) Effect command (0..0xFE)
+        // 4) Effect command — first column
         [ParameterDecl(
             Name        = "Cmd",
-            Description = "Effect command (Matilde-style)",
+            Description = "Effect command, first column (Matilde-style)",
             MinValue    = 0,
             MaxValue    = 0xFE,
             DefValue    = 0)]
-        public void SetCmd(int value, int track)
-        {
-            if ((uint)track >= MAX_VOICES) return;
-            if (value == 0xFF) return;
-            var v = _voices[track];
-            v.PendingCmd = (byte)value;
-            v.HasNewCmd  = true;
-        }
+        public void SetCmd(int value, int track) => StoreCmd(track, 0, value);
 
-        // 5) Effect argument (0..0xFE)
+        // 5) Effect argument — first column
         [ParameterDecl(
             Name        = "Arg",
-            Description = "Effect command argument",
+            Description = "Argument for first effect command",
             MinValue    = 0,
             MaxValue    = 0xFE,
             DefValue    = 0)]
-        public void SetArg(int value, int track)
+        public void SetArg(int value, int track) => StoreArg(track, 0, value);
+
+        // 6) Effect command — second column
+        [ParameterDecl(
+            Name        = "Cmd2",
+            Description = "Effect command, second column (runs alongside the first)",
+            MinValue    = 0,
+            MaxValue    = 0xFE,
+            DefValue    = 0)]
+        public void SetCmd2(int value, int track) => StoreCmd(track, 1, value);
+
+        // 7) Effect argument — second column
+        [ParameterDecl(
+            Name        = "Arg2",
+            Description = "Argument for second effect command",
+            MinValue    = 0,
+            MaxValue    = 0xFE,
+            DefValue    = 0)]
+        public void SetArg2(int value, int track) => StoreArg(track, 1, value);
+
+        void StoreCmd(int track, int slot, int value)
         {
             if ((uint)track >= MAX_VOICES) return;
             if (value == 0xFF) return;
             var v = _voices[track];
-            v.PendingArg = (byte)value;
-            v.HasNewCmd  = true;
+            v.PendingCmd[slot] = (byte)value;
+            v.HasNewCmd[slot]  = true;
+            LogEvent(track, $"SetCmd{slot}({value:X2})");
+        }
+
+        void StoreArg(int track, int slot, int value)
+        {
+            if ((uint)track >= MAX_VOICES) return;
+            if (value == 0xFF) return;
+            var v = _voices[track];
+            v.PendingArg[slot] = (byte)value;
+            v.HasNewCmd[slot]  = true;
+            LogEvent(track, $"SetArg{slot}({value:X2})");
         }
 
         // =====================================================================
@@ -266,9 +353,11 @@ namespace WDE.PedalTracker
             switch (parameter.Name)
             {
                 case "Cmd":
+                case "Cmd2":
                     return DescribeCmd(value);
 
                 case "Arg":
+                case "Arg2":
                     // Two presentations: hex byte AND, where the upper / lower
                     // nibbles have meaning (vibrato, volume slide), the broken-
                     // out nibbles too.
@@ -289,10 +378,11 @@ namespace WDE.PedalTracker
 
                 case "Volume":
                     // Track volume — 0x80 = unity, 0x00 = silent.
+                    // Matilde-compatible logarithmic scale: amplitude = (v/128)².
                     if (value == 0xFF) return "(no change)";
                     if (value == 0x00) return "00  (silent)";
-                    if (value == 0x80) return "80  (unity)";
-                    double db = 20.0 * System.Math.Log10(value / 128.0);
+                    if (value == 0x80) return "80  (unity, 0.0 dB)";
+                    double db = 40.0 * System.Math.Log10(value / 128.0);
                     return string.Format("{0:X2}  ({1:+0.0;-0.0;0.0} dB)", value, db);
 
                 case "Master":
@@ -348,18 +438,34 @@ namespace WDE.PedalTracker
             int sr = host?.MasterInfo?.SamplesPerSec ?? 0;
             if (sr > 0) _engineRate = sr;
 
+            // Detect a new pattern row.  Song.PlayPosition advances by 1 per
+            // tick and snaps to LoopStart on song-loop wrap; any change in
+            // its value is a new row.  Far more reliable than watching
+            // MasterInfo.PosInTick (whose snapshotted value can vary with
+            // sub-tick timing and audio-block sizing).
+            int songPos = -1;
+            try { songPos = Buzz?.Song?.PlayPosition ?? -1; } catch { }
+            bool newRow = songPos != _prevSongPos;
+
             // Consume any pending parameter changes from setters.  The HasNew*
-            // flags are already one-shot (set in SetXxx, cleared on consume),
-            // so calling this every Work() is harmless — and avoids missing
-            // a note if the very first Work() of a play cycle happens not to
-            // align with a fresh tick boundary.
-            ApplyPendingParameters();
+            // flags are one-shot (set in SetXxx, cleared on consume), so
+            // calling this every Work() is harmless — and avoids missing a
+            // note if the very first Work() of a play cycle happens not to
+            // align with a fresh tick boundary.  When `newRow` is true we
+            // also clear stale Active effect state for slots that didn't get
+            // a fresh setter call this row.
+            ApplyPendingParameters(newRow);
+
+            // Detect transitions of the master Play / Stop control.  When
+            // ReBuzz stops the transport we fade out every active voice; the
+            // pattern engine has stopped delivering setter calls but Work()
+            // keeps being called, so without this, voices ring out forever.
+            CheckTransport();
 
             // Pattern-tick edge → run continuous effect-command processors
             // exactly once per row (slides, volume slide, etc).
-            int pit = host?.MasterInfo?.PosInTick ?? 0;
-            if (pit < _prevPosInTick) RunPerTickEffects();
-            _prevPosInTick = pit;
+            if (newRow) RunPerTickEffects();
+            _prevSongPos = songPos;
 
             // ── 0E sub-tick scheduling ────────────────────────────────────────
             // Every Work() we decrement each voice's per-sample countdowns and
@@ -409,35 +515,62 @@ namespace WDE.PedalTracker
         // them.  Each HasNew* flag is one-shot — set by the setter, cleared
         // here — so calling this every Work() is correct and the natural
         // place to also handle deferred startup work like the wave snapshot.
-        void ApplyPendingParameters()
+        // ApplyPendingParameters consumes setter-delivered values into voice
+        // state.  When `newRow` is true, the audio cursor has just crossed
+        // into a fresh pattern row — at that moment, any effect-column slot
+        // that did NOT receive a setter call this row must be cleared.  That
+        // matches Matilde semantics: an empty effect cell means "no effect
+        // this row", not "carry the previous effect over".
+        void ApplyPendingParameters(bool newRow)
         {
             for (int t = 0; t < MAX_VOICES; t++)
             {
                 var v = _voices[t];
 
                 // ── Wave change (without triggering) ─────────────────────────
+                // Matilde semantics: changing the Wave column resets the
+                // track volume to unity.  A subsequent Volume column on the
+                // same row is then applied on top of that reset.
                 if (v.HasNewWave)
                 {
                     v.HasNewWave = false;
                     v.ActiveWaveSlot = v.PendingWave;
-                    // Snapshot if we don't already have it cached
+                    v.Volume = 1f;
                     EnsureWaveSnapshots(v.PendingWave);
                 }
 
                 // ── Volume change (immediate) ────────────────────────────────
+                // Matilde semantics: pattern volume is squared.  0x80 → 1.0,
+                // 0x40 → 0.25, 0xFE → ~3.94.  This makes the column much
+                // more useful as a quick volume scaler — small values are
+                // audibly quieter than a linear mapping would give.
                 if (v.HasNewVolume)
                 {
                     v.HasNewVolume = false;
-                    v.Volume       = v.PendingVolume / 128f;     // 0x80 = unity
+                    float davol    = v.PendingVolume / 128f;
+                    v.Volume       = davol * davol;
                 }
 
-                // ── Effect command latched (consumed in Work as needed) ──────
-                if (v.HasNewCmd)
+                // ── Effect commands latched for both columns ─────────────────
+                // On a row boundary, slots that didn't receive a fresh setter
+                // call get cleared (Matilde behaviour).  Within a row, this
+                // branch is skipped so we don't keep re-clearing values that
+                // legitimately persist for the duration of the row.
+                for (int s = 0; s < Voice.CMD_SLOTS; s++)
                 {
-                    v.HasNewCmd  = false;
-                    v.ActiveCmd  = v.PendingCmd;
-                    v.ActiveArg  = v.PendingArg;
-                    // (Future: dispatch one-shot commands here)
+                    if (v.HasNewCmd[s])
+                    {
+                        v.HasNewCmd[s]  = false;
+                        v.ActiveCmd[s]  = v.PendingCmd[s];
+                        v.ActiveArg[s]  = v.PendingArg[s];
+                    }
+                    else if (newRow)
+                    {
+                        if (v.ActiveCmd[s] != 0)
+                            LogEvent(t, $"row-edge clear cmd{s}={v.ActiveCmd[s]:X2}/{v.ActiveArg[s]:X2}");
+                        v.ActiveCmd[s] = 0;
+                        v.ActiveArg[s] = 0;
+                    }
                 }
 
                 // ── Note ─────────────────────────────────────────────────────
@@ -453,8 +586,16 @@ namespace WDE.PedalTracker
                         v.TargetGain        = 0f;
                         v.HasPendingTrigger = false;
                         v.PendingSnap       = null;
+                        LogEvent(t, "note-off");
                     }
-                    else                  TriggerNote(v, nb);
+                    else
+                    {
+                        LogEvent(t, $"trigger nb={nb:X2} slot={v.ActiveWaveSlot} " +
+                                    $"act={v.Active} cg={v.CurrentGain:F3} " +
+                                    $"cmd0={v.ActiveCmd[0]:X2}/{v.ActiveArg[0]:X2} " +
+                                    $"cmd1={v.ActiveCmd[1]:X2}/{v.ActiveArg[1]:X2}");
+                        TriggerNote(v, nb);
+                    }
                 }
             }
         }
@@ -473,6 +614,8 @@ namespace WDE.PedalTracker
                 _lastTriggerResult = string.Format(
                     "FAIL: note {0:X2} on a track with no Wave assigned " +
                     "(put a wave number in the W column)", buzzNote);
+                LogEvent(System.Array.IndexOf(_voices, v),
+                    $"trig-FAIL no-slot nb={buzzNote:X2}");
                 return;
             }
 
@@ -486,6 +629,8 @@ namespace WDE.PedalTracker
                     _lastTriggerResult = string.Format(
                         "FAIL: note {0:X2} for wave slot {1}, snapshot unavailable. " +
                         "Last snapshot result: {2}", buzzNote, slot, _lastSnapshotResult);
+                    LogEvent(System.Array.IndexOf(_voices, v),
+                        $"trig-FAIL no-snap nb={buzzNote:X2} slot={slot}");
                     return;
                 }
             }
@@ -493,15 +638,17 @@ namespace WDE.PedalTracker
             int midi = MidiFromBuzzNote(buzzNote);
 
             // ── 03 tone portamento intercept ─────────────────────────────────
-            // When 03 is the active command AND the voice is already playing,
-            // the note becomes the slide TARGET — no retrigger, no envelope
-            // restart.  03 with no active voice falls through to normal trigger.
-            if (v.ActiveCmd == 0x03 && v.Active && v.CurrentGain > 1e-3f && v.Snap != null)
+            // When 03 is the active command in either column AND the voice is
+            // already playing, the note becomes the slide TARGET — no retrigger,
+            // no envelope restart.  03 with no active voice falls through to
+            // normal trigger.
+            int portaSlot = FindCmdSlot(v, 0x03);
+            if (portaSlot >= 0 && v.Active && v.CurrentGain > 1e-3f && v.Snap != null)
             {
+                byte portaArg = v.ActiveArg[portaSlot];
                 v.PortaTargetMidi = midi;
-                // ActiveArg of 0 keeps the previous slide speed (Matilde convention)
-                if (v.ActiveArg > 0)
-                    v.PortaSpeedSemis = v.ActiveArg / 16.0;
+                if (portaArg > 0)
+                    v.PortaSpeedSemis = portaArg / 16.0;
                 else if (v.PortaSpeedSemis <= 0)
                     v.PortaSpeedSemis = 1.0 / 16.0;     // sane default
                 v.PortaActive = true;
@@ -522,15 +669,23 @@ namespace WDE.PedalTracker
                 return;
             }
 
-            // Effect 09xx — sample offset (one-shot, consume).
+            // Effect 09xx — sample offset, Matilde semantics: PROPORTIONAL,
+            // not absolute.  arg / 0x100 = fraction into the sample (so 0x80
+            // is the midpoint, 0x40 is 25 %, etc).  No argument (00) means
+            // start at the very end — useful with future E8/01 reverse trigger.
             double startPos = 0;
-            if (v.ActiveCmd == 0x09)
+            int sampleOffsetSlot = FindCmdSlot(v, 0x09);
+            if (sampleOffsetSlot >= 0)
             {
-                startPos = v.ActiveArg * 256.0;
+                int arg = v.ActiveArg[sampleOffsetSlot];
+                if (arg == 0)
+                    startPos = snap.Length - 1;
+                else
+                    startPos = (snap.Length * arg) / 256.0;
                 if (startPos >= snap.Length) startPos = snap.Length - 1;
                 if (startPos < 0)            startPos = 0;
-                v.ActiveCmd = 0;
-                v.ActiveArg = 0;
+                v.ActiveCmd[sampleOffsetSlot] = 0;
+                v.ActiveArg[sampleOffsetSlot] = 0;
             }
 
             double newIncrement = VoiceRender.IncrementFor(midi, snap, _engineRate);
@@ -539,10 +694,14 @@ namespace WDE.PedalTracker
             // Defer the trigger by x ticks.  We schedule via NoteDelaySamples,
             // which Work() decrements every buffer; when it reaches zero the
             // pending-trigger machinery fires the note.
-            if (v.ActiveCmd == 0x0E && (v.ActiveArg & 0xF0) == 0xD0)
+            int noteDelaySlot = FindExtendedSubCmd(v, 0xD0);
+            if (noteDelaySlot >= 0)
             {
-                int delayTicks = v.ActiveArg & 0x0F;
+                int delayTicks = v.ActiveArg[noteDelaySlot] & 0x0F;
                 int spt = host?.MasterInfo?.SamplesPerTick ?? 0;
+                v.ActiveCmd[noteDelaySlot] = 0;
+                v.ActiveArg[noteDelaySlot] = 0;
+
                 if (delayTicks > 0 && spt > 0)
                 {
                     v.HasPendingTrigger  = true;
@@ -551,23 +710,22 @@ namespace WDE.PedalTracker
                     v.PendingPos         = (int)startPos;
                     v.NoteDelaySamples   = delayTicks * spt;
                     v.TargetGain         = 0f;       // silence any current voice while we wait
-                    v.ActiveCmd = 0; v.ActiveArg = 0;
                     _triggerSuccess++;
                     _lastTriggerResult = string.Format(
                         "OK (delay {0}t): note {1:X2} wave {2}", delayTicks, buzzNote, slot);
                     return;
                 }
                 // delayTicks == 0 falls through to immediate trigger.
-                v.ActiveCmd = 0; v.ActiveArg = 0;
             }
 
             // ── 0E9x retrigger setup ──────────────────────────────────────────
             // Latch retrigger period; the actual first trigger still happens
             // immediately via the normal path below, then RetrigCountdown
             // re-fires every x ticks.
-            if (v.ActiveCmd == 0x0E && (v.ActiveArg & 0xF0) == 0x90)
+            int retrigSlot = FindExtendedSubCmd(v, 0x90);
+            if (retrigSlot >= 0)
             {
-                int periodTicks = v.ActiveArg & 0x0F;
+                int periodTicks = v.ActiveArg[retrigSlot] & 0x0F;
                 int spt = host?.MasterInfo?.SamplesPerTick ?? 0;
                 if (periodTicks > 0 && spt > 0)
                 {
@@ -575,11 +733,12 @@ namespace WDE.PedalTracker
                     v.RetrigCountdown     = v.RetrigPeriodSamples;
                     v.RetrigActive        = true;
                 }
-                v.ActiveCmd = 0; v.ActiveArg = 0;
+                v.ActiveCmd[retrigSlot] = 0;
+                v.ActiveArg[retrigSlot] = 0;
             }
-            else if (v.ActiveCmd != 0x0E)
+            else if (FindCmdSlot(v, 0x0E) < 0)
             {
-                // Any non-0E command on a fresh trigger cancels retrig.
+                // No 0E command in either column on this fresh trigger → cancel retrig.
                 v.RetrigActive = false;
             }
 
@@ -599,6 +758,8 @@ namespace WDE.PedalTracker
                 _lastTriggerResult = string.Format(
                     "OK (deferred): note {0:X2} (MIDI {1}) wave {2} '{3}'",
                     buzzNote, midi, slot, snap.Name);
+                LogEvent(System.Array.IndexOf(_voices, v),
+                    $"trig-deferred nb={buzzNote:X2} cg={v.CurrentGain:F3}");
                 return;
             }
 
@@ -624,10 +785,70 @@ namespace WDE.PedalTracker
             v.VibratoActive = false;     // 04 must be re-armed on new note
 
             _triggerSuccess++;
+            LogEvent(System.Array.IndexOf(_voices, v),
+                $"trig-immediate nb={buzzNote:X2} startPos={(int)startPos}");
             _lastTriggerResult = string.Format(
                 "OK: note {0:X2} (MIDI {1}) wave {2} '{3}' inc={4:F4}{5}",
                 buzzNote, midi, slot, snap.Name, v.Increment,
                 layers.Length > 1 ? $" (layer root MIDI {snap.RootNote} of {layers.Length})" : "");
+        }
+
+        // =====================================================================
+        // Transport edge detection — react to ReBuzz Play / Stop transitions
+        // =====================================================================
+        // ReBuzz stops the pattern engine when the user hits Stop, but our
+        // Work() continues being called (the audio graph still runs in case
+        // something downstream needs the silence).  Without explicit handling
+        // any active voice would keep playing wherever it was.  We watch the
+        // master IBuzz.Playing flag and trigger a clean envelope fade-out on
+        // every voice when it falls.
+        void CheckTransport()
+        {
+            bool nowPlaying;
+            try
+            {
+                nowPlaying = Buzz?.Playing ?? false;
+            }
+            catch
+            {
+                // Don't let a transport-check failure break audio.
+                nowPlaying = _wasPlaying;
+            }
+
+            if (_wasPlaying && !nowPlaying)
+            {
+                // Falling edge — the user just hit Stop.  Fade every active
+                // voice out via the existing anti-click envelope and clear
+                // any scheduled triggers so they don't fire after we've
+                // stopped.  Render() deactivates each voice once its gain
+                // reaches zero.
+                StopAllVoices();
+                for (int t = 0; t < MAX_VOICES; t++) LogEvent(t, "TRANSPORT STOP");
+            }
+            else if (!_wasPlaying && nowPlaying)
+            {
+                for (int t = 0; t < MAX_VOICES; t++) LogEvent(t, "TRANSPORT START");
+            }
+            _wasPlaying = nowPlaying;
+        }
+
+        // Used by both the transport-stop handler and the right-click menu's
+        // "Reset all voices" command.  Avoids a sample-accurate cut (which
+        // would click) — instead it asks the envelope to fade everything out.
+        void StopAllVoices()
+        {
+            for (int t = 0; t < MAX_VOICES; t++)
+            {
+                var v = _voices[t];
+                v.TargetGain        = 0f;
+                v.HasPendingTrigger = false;
+                v.PendingSnap       = null;
+                v.NoteDelaySamples  = 0;
+                v.NoteCutSamples    = 0;
+                v.RetrigActive      = false;
+                v.PortaActive       = false;
+                v.VibratoActive     = false;
+            }
         }
 
         static int MidiFromBuzzNote(byte b)
@@ -636,6 +857,31 @@ namespace WDE.PedalTracker
             int octave = (b >> 4);
             int semi   = (b & 0xF) - 1;
             return octave * 12 + semi;
+        }
+
+        /// <summary>
+        /// Find the first effect-column slot whose ActiveCmd equals `cmd`.
+        /// Returns -1 if no slot matches.  Use this when looking for one-shot
+        /// or trigger-aware effects (03, 09, etc).
+        /// </summary>
+        static int FindCmdSlot(Voice v, byte cmd)
+        {
+            for (int s = 0; s < Voice.CMD_SLOTS; s++)
+                if (v.ActiveCmd[s] == cmd) return s;
+            return -1;
+        }
+
+        /// <summary>
+        /// Find the first effect-column slot holding an `0E` command whose
+        /// argument's high nibble matches `subHighNibble` (e.g. 0xD0 for 0EDx).
+        /// </summary>
+        static int FindExtendedSubCmd(Voice v, byte subHighNibble)
+        {
+            for (int s = 0; s < Voice.CMD_SLOTS; s++)
+                if (v.ActiveCmd[s] == 0x0E &&
+                    (v.ActiveArg[s] & 0xF0) == subHighNibble)
+                    return s;
+            return -1;
         }
 
         // =====================================================================
@@ -661,6 +907,14 @@ namespace WDE.PedalTracker
         // the current snapshot; vibrato then modulates Increment around that
         // base.  When all pitch effects stop, Increment naturally settles back
         // to BaseIncrement.
+        //
+        // Two-column behaviour: each effect column is dispatched independently
+        // through ApplyEffectSlot().  If two columns set the same continuous-
+        // state effect (e.g. both 04 vibrato) the second-column write wins
+        // because both update the same fields; if they set different effects
+        // (e.g. 04 vibrato + 0A volume slide), the effects compose naturally.
+        // If two columns both apply 01/02 pitch slides on the same row, the
+        // CurrentMidi delta from each accumulates additively.
         void RunPerTickEffects()
         {
             for (int t = 0; t < MAX_VOICES; t++)
@@ -668,133 +922,19 @@ namespace WDE.PedalTracker
                 var v = _voices[t];
                 if (!v.Active || v.Snap == null) continue;
 
-                bool pitchChanged = false;     // any cmd that modified CurrentMidi
+                // Latch effect-presence flags up-front so per-slot processing
+                // can use them without re-scanning the slot array each time.
+                bool any03 = FindCmdSlot(v, 0x03) >= 0;
+                bool any04 = FindCmdSlot(v, 0x04) >= 0;
 
-                // ── 01 / 02 — open-ended pitch slides ─────────────────────────
-                if (v.ActiveCmd == 0x01 && v.ActiveArg > 0)
-                {
-                    v.CurrentMidi += v.ActiveArg / 16.0;
-                    pitchChanged = true;
-                }
-                else if (v.ActiveCmd == 0x02 && v.ActiveArg > 0)
-                {
-                    v.CurrentMidi -= v.ActiveArg / 16.0;
-                    pitchChanged = true;
-                }
+                bool pitchChanged = false;
+                for (int s = 0; s < Voice.CMD_SLOTS; s++)
+                    pitchChanged |= ApplyEffectSlot(v, s, any03);
 
-                // ── 03 — tone portamento (slide toward PortaTargetMidi) ───────
-                if (v.PortaActive && v.ActiveCmd == 0x03)
-                {
-                    // Adopt new speed if argument supplied, else keep previous.
-                    if (v.ActiveArg > 0) v.PortaSpeedSemis = v.ActiveArg / 16.0;
-
-                    double diff = v.PortaTargetMidi - v.CurrentMidi;
-                    if (System.Math.Abs(diff) <= v.PortaSpeedSemis)
-                    {
-                        v.CurrentMidi = v.PortaTargetMidi;
-                        v.PortaActive = false;        // arrived
-                    }
-                    else
-                    {
-                        v.CurrentMidi += System.Math.Sign(diff) * v.PortaSpeedSemis;
-                    }
-                    pitchChanged = true;
-                }
-                else if (v.ActiveCmd != 0x03)
-                {
-                    // 03 dropped from this row → portamento stops modifying pitch
-                    // but we keep CurrentMidi where it is (user's expected
-                    // behaviour: pitch holds at wherever the slide reached).
-                    v.PortaActive = false;
-                }
-
-                // ── 04 — vibrato setup ────────────────────────────────────────
-                if (v.ActiveCmd == 0x04)
-                {
-                    // Argument: high nibble = speed (0..F), low nibble = depth (0..F).
-                    int speedNib = (v.ActiveArg >> 4) & 0xF;
-                    int depthNib =  v.ActiveArg       & 0xF;
-
-                    // Adopt new values when given; preserve previous when
-                    // either nibble is zero (Matilde / FastTracker convention).
-                    if (speedNib > 0) v.VibratoSpeed      = speedNib / 64.0;     // ~1/64 cycle/row
-                    if (depthNib > 0) v.VibratoDepthCents = depthNib * 12.5;     // ~12.5¢ per unit
-                    v.VibratoActive = true;
-                }
-                else
-                {
-                    // 04 dropped → stop vibrato.  Increment will naturally
-                    // settle back to the un-modulated base on the next recompute.
-                    v.VibratoActive = false;
-                }
-
-                // ── 0A — volume slide (x = up/row, y = down/row, in units/64) ─
-                if (v.ActiveCmd == 0x0A && v.ActiveArg != 0)
-                {
-                    int up   = (v.ActiveArg >> 4) & 0xF;
-                    int down =  v.ActiveArg       & 0xF;
-                    if (up > 0)        v.Volume += up   / 64f;     // up wins if both
-                    else if (down > 0) v.Volume -= down / 64f;
-                    if (v.Volume < 0f) v.Volume = 0f;
-                    if (v.Volume > 2f) v.Volume = 2f;
-                }
-
-                // ── 0C — set volume (one-shot, consume after applying) ────────
-                if (v.ActiveCmd == 0x0C)
-                {
-                    // 0x80 = unity; 0x00 = silent; 0xFE = ~2x boost.
-                    v.Volume    = v.ActiveArg / 128f;
-                    v.ActiveCmd = 0;
-                    v.ActiveArg = 0;
-                }
-
-                // ── 0E — extended commands (one-shot variants) ─────────────────
-                // 0E1x  Fine pitch slide up    — x in 1/256 semitone, fires once
-                // 0E2x  Fine pitch slide down  — same
-                // 0EAx  Fine volume slide up   — x in units/64, fires once
-                // 0EBx  Fine volume slide down — same
-                // 0ECx  Note cut after x ticks — schedules NoteCutSamples
-                // (0E9x retrig and 0EDx delay are scheduled in TriggerNote)
-                if (v.ActiveCmd == 0x0E)
-                {
-                    int hi = (v.ActiveArg >> 4) & 0xF;
-                    int lo =  v.ActiveArg       & 0xF;
-                    bool consume = false;
-
-                    switch (hi)
-                    {
-                        case 0x1:   // fine pitch slide up
-                            if (lo > 0) { v.CurrentMidi += lo / 256.0; pitchChanged = true; }
-                            consume = true;
-                            break;
-                        case 0x2:   // fine pitch slide down
-                            if (lo > 0) { v.CurrentMidi -= lo / 256.0; pitchChanged = true; }
-                            consume = true;
-                            break;
-                        case 0xA:   // fine volume slide up
-                            v.Volume += lo / 64f;
-                            if (v.Volume > 2f) v.Volume = 2f;
-                            consume = true;
-                            break;
-                        case 0xB:   // fine volume slide down
-                            v.Volume -= lo / 64f;
-                            if (v.Volume < 0f) v.Volume = 0f;
-                            consume = true;
-                            break;
-                        case 0xC:   // note cut after x ticks
-                            {
-                                int spt = host?.MasterInfo?.SamplesPerTick ?? 0;
-                                if (lo > 0 && spt > 0)
-                                    v.NoteCutSamples = lo * spt;
-                                else
-                                    v.TargetGain = 0f;       // 0EC0 = cut immediately
-                            }
-                            consume = true;
-                            break;
-                    }
-
-                    if (consume) { v.ActiveCmd = 0; v.ActiveArg = 0; }
-                }
+                // ── Vibrato auto-cancel when 04 missing in BOTH columns ───────
+                if (!any04) v.VibratoActive = false;
+                // ── Portamento auto-cancel when 03 missing in BOTH columns ────
+                if (!any03) v.PortaActive = false;
 
                 // ── Recompute base Increment if pitch changed ─────────────────
                 if (pitchChanged)
@@ -821,6 +961,130 @@ namespace WDE.PedalTracker
                     v.Increment = v.BaseIncrement;
                 }
             }
+        }
+
+        /// <summary>
+        /// Apply one slot's effect command for the current row.
+        /// Returns true if CurrentMidi was modified (caller recomputes the
+        /// base increment after both slots have run).
+        /// `anyPortaActive` tells us whether *any* column has a 03 — used to
+        /// avoid the portamento branch firing twice if both columns set 03,
+        /// since portamento only needs to advance once per row.
+        /// </summary>
+        bool ApplyEffectSlot(Voice v, int slot, bool anyPortaActive)
+        {
+            byte cmd = v.ActiveCmd[slot];
+            byte arg = v.ActiveArg[slot];
+            if (cmd == 0) return false;
+
+            bool pitchChanged = false;
+
+            switch (cmd)
+            {
+                case 0x01:   // pitch slide up (continuous)
+                    if (arg > 0) { v.CurrentMidi += arg / 16.0; pitchChanged = true; }
+                    break;
+
+                case 0x02:   // pitch slide down (continuous)
+                    if (arg > 0) { v.CurrentMidi -= arg / 16.0; pitchChanged = true; }
+                    break;
+
+                case 0x03:   // tone portamento — only advance once per row
+                    if (slot == 0 || !anyPortaActive)   // avoid double-advance if 03 in both
+                    {
+                        if (v.PortaActive)
+                        {
+                            if (arg > 0) v.PortaSpeedSemis = arg / 16.0;
+                            double diff = v.PortaTargetMidi - v.CurrentMidi;
+                            if (System.Math.Abs(diff) <= v.PortaSpeedSemis)
+                            {
+                                v.CurrentMidi = v.PortaTargetMidi;
+                                v.PortaActive = false;
+                            }
+                            else
+                            {
+                                v.CurrentMidi += System.Math.Sign(diff) * v.PortaSpeedSemis;
+                            }
+                            pitchChanged = true;
+                        }
+                    }
+                    break;
+
+                case 0x04:   // vibrato setup
+                    {
+                        int speedNib = (arg >> 4) & 0xF;
+                        int depthNib =  arg       & 0xF;
+                        if (speedNib > 0) v.VibratoSpeed      = speedNib / 64.0;
+                        if (depthNib > 0) v.VibratoDepthCents = depthNib * 12.5;
+                        v.VibratoActive = true;
+                    }
+                    break;
+
+                case 0x0A:   // volume slide
+                    if (arg != 0)
+                    {
+                        int up   = (arg >> 4) & 0xF;
+                        int down =  arg       & 0xF;
+                        if (up > 0)        v.Volume += up   / 64f;
+                        else if (down > 0) v.Volume -= down / 64f;
+                        if (v.Volume < 0f) v.Volume = 0f;
+                        if (v.Volume > 2f) v.Volume = 2f;
+                    }
+                    break;
+
+                case 0x0C:   // set volume (one-shot, consume)
+                    {
+                        // Match the same logarithmic curve as the Volume column.
+                        float davol = arg / 128f;
+                        v.Volume = davol * davol;
+                    }
+                    v.ActiveCmd[slot] = 0;
+                    v.ActiveArg[slot] = 0;
+                    break;
+
+                case 0x0E:   // extended commands
+                    {
+                        int hi = (arg >> 4) & 0xF;
+                        int lo =  arg       & 0xF;
+                        bool consume = false;
+
+                        switch (hi)
+                        {
+                            case 0x1:   // fine pitch slide up
+                                if (lo > 0) { v.CurrentMidi += lo / 256.0; pitchChanged = true; }
+                                consume = true;
+                                break;
+                            case 0x2:   // fine pitch slide down
+                                if (lo > 0) { v.CurrentMidi -= lo / 256.0; pitchChanged = true; }
+                                consume = true;
+                                break;
+                            case 0xA:   // fine volume slide up
+                                v.Volume += lo / 64f;
+                                if (v.Volume > 2f) v.Volume = 2f;
+                                consume = true;
+                                break;
+                            case 0xB:   // fine volume slide down
+                                v.Volume -= lo / 64f;
+                                if (v.Volume < 0f) v.Volume = 0f;
+                                consume = true;
+                                break;
+                            case 0xC:   // note cut after x ticks
+                                {
+                                    int spt = host?.MasterInfo?.SamplesPerTick ?? 0;
+                                    if (lo > 0 && spt > 0)
+                                        v.NoteCutSamples = lo * spt;
+                                    else
+                                        v.TargetGain = 0f;
+                                }
+                                consume = true;
+                                break;
+                        }
+                        if (consume) { v.ActiveCmd[slot] = 0; v.ActiveArg[slot] = 0; }
+                    }
+                    break;
+            }
+
+            return pitchChanged;
         }
 
         // =====================================================================
@@ -1013,25 +1277,89 @@ namespace WDE.PedalTracker
         // reset hasn't run yet).  Recover them and mark them pending.
         // See ReBuzz_ManagedMachine_Notes §14.
 
-        void PollSiblingNotes(int firedTrack)
+        // Poll the raw pvalues dictionaries for every track parameter and
+        // recover any pattern-row data whose setter wasn't delivered.  This
+        // is called from inside SetNote — at that moment pvalues still holds
+        // each parameter's just-written value (the post-tick NoValue reset
+        // hasn't run yet).  Every pattern-row cell that's non-empty leaves
+        // a non-NoValue residue in pvalues even if no setter call fired.
+        void PollAllPValues(int firedTrack)
         {
-            if (_ownNotePValues == null && !TryInitOwnNotePValues()) return;
+            if (!EnsurePollFields()) return;
 
-            int noVal = _ownNoteParam.NoValue;   // 0 for Note type
             for (int t = 0; t < MAX_VOICES; t++)
             {
-                if (t == firedTrack) continue;
+                var v = _voices[t];
+
+                // Note (also for the originally-fired track, since the
+                // pattern delivers Note via setter directly anyway and this
+                // is a no-op — only the *other* tracks may need recovery).
                 int pv;
-                if (_ownNotePValues.TryGetValue(t, out pv) && pv != noVal && pv != 0)
+                if (t != firedTrack && _ownNotePValues != null &&
+                    _ownNotePValues.TryGetValue(t, out pv) &&
+                    pv != _ownNoteParam.NoValue && pv != 0)
                 {
-                    var v = _voices[t];
                     v.PendingNote = (byte)pv;
                     v.HasNewNote  = true;
+                    LogEvent(t, $"PollNote({pv:X2})");
+                }
+
+                // Wave
+                if (_ownWavePValues != null &&
+                    _ownWavePValues.TryGetValue(t, out pv) &&
+                    pv != _ownWaveParam.NoValue && pv != 0 && !v.HasNewWave)
+                {
+                    v.PendingWave = (byte)pv;
+                    v.HasNewWave  = true;
+                    LogEvent(t, $"PollWave({pv:X2})");
+                    EnsureWaveSnapshots(pv);
+                }
+
+                // Volume
+                if (_ownVolumePValues != null &&
+                    _ownVolumePValues.TryGetValue(t, out pv) &&
+                    pv != _ownVolumeParam.NoValue && pv != 0xFF && !v.HasNewVolume)
+                {
+                    v.PendingVolume = (byte)pv;
+                    v.HasNewVolume  = true;
+                    LogEvent(t, $"PollVol({pv:X2})");
+                }
+
+                // Cmd / Arg slot 0
+                if (_ownCmd0PValues != null && _ownCmd0PValues.TryGetValue(t, out pv) &&
+                    pv != _ownCmd0Param.NoValue && pv != 0xFF && !v.HasNewCmd[0])
+                {
+                    v.PendingCmd[0] = (byte)pv;
+                    v.HasNewCmd[0]  = true;
+                    LogEvent(t, $"PollCmd0({pv:X2})");
+                }
+                if (_ownArg0PValues != null && _ownArg0PValues.TryGetValue(t, out pv) &&
+                    pv != _ownArg0Param.NoValue && pv != 0xFF)
+                {
+                    v.PendingArg[0] = (byte)pv;
+                    v.HasNewCmd[0]  = true;     // arg implies a cmd row
+                    LogEvent(t, $"PollArg0({pv:X2})");
+                }
+
+                // Cmd / Arg slot 1
+                if (_ownCmd1PValues != null && _ownCmd1PValues.TryGetValue(t, out pv) &&
+                    pv != _ownCmd1Param.NoValue && pv != 0xFF && !v.HasNewCmd[1])
+                {
+                    v.PendingCmd[1] = (byte)pv;
+                    v.HasNewCmd[1]  = true;
+                    LogEvent(t, $"PollCmd1({pv:X2})");
+                }
+                if (_ownArg1PValues != null && _ownArg1PValues.TryGetValue(t, out pv) &&
+                    pv != _ownArg1Param.NoValue && pv != 0xFF)
+                {
+                    v.PendingArg[1] = (byte)pv;
+                    v.HasNewCmd[1]  = true;
+                    LogEvent(t, $"PollArg1({pv:X2})");
                 }
             }
         }
 
-        bool TryInitOwnNotePValues()
+        bool EnsurePollFields()
         {
             try
             {
@@ -1039,20 +1367,45 @@ namespace WDE.PedalTracker
                 {
                     var pg = host?.Machine?.ParameterGroups;
                     if (pg == null || pg.Count < 3) return false;
-                    _ownNoteParam = pg[2].Parameters
-                        .FirstOrDefault(p => p?.Type == ParameterType.Note);
+                    var pars = pg[2].Parameters;
+                    _ownNoteParam   = FindParam(pars, "Note");
+                    _ownWaveParam   = FindParam(pars, "Wave");
+                    _ownVolumeParam = FindParam(pars, "Volume");
+                    _ownCmd0Param   = FindParam(pars, "Cmd");
+                    _ownArg0Param   = FindParam(pars, "Arg");
+                    _ownCmd1Param   = FindParam(pars, "Cmd2");
+                    _ownArg1Param   = FindParam(pars, "Arg2");
                     if (_ownNoteParam == null) return false;
                 }
 
-                var fi = _ownNoteParam.GetType().GetField("pvalues",
-                    BindingFlags.NonPublic | BindingFlags.Instance);
-                if (fi == null) return false;
-
-                _ownNotePValues = fi.GetValue(_ownNoteParam)
-                    as ConcurrentDictionary<int, int>;
+                _ownNotePValues   = _ownNotePValues   ?? GetPValuesField(_ownNoteParam);
+                _ownWavePValues   = _ownWavePValues   ?? GetPValuesField(_ownWaveParam);
+                _ownVolumePValues = _ownVolumePValues ?? GetPValuesField(_ownVolumeParam);
+                _ownCmd0PValues   = _ownCmd0PValues   ?? GetPValuesField(_ownCmd0Param);
+                _ownArg0PValues   = _ownArg0PValues   ?? GetPValuesField(_ownArg0Param);
+                _ownCmd1PValues   = _ownCmd1PValues   ?? GetPValuesField(_ownCmd1Param);
+                _ownArg1PValues   = _ownArg1PValues   ?? GetPValuesField(_ownArg1Param);
                 return _ownNotePValues != null;
             }
             catch { return false; }
+        }
+
+        static IParameter FindParam(System.Collections.Generic.IEnumerable<IParameter> pars, string name)
+        {
+            foreach (var p in pars) if (p?.Name == name) return p;
+            return null;
+        }
+
+        static ConcurrentDictionary<int, int> GetPValuesField(IParameter p)
+        {
+            if (p == null) return null;
+            try
+            {
+                var fi = p.GetType().GetField("pvalues",
+                    BindingFlags.NonPublic | BindingFlags.Instance);
+                return fi?.GetValue(p) as ConcurrentDictionary<int, int>;
+            }
+            catch { return null; }
         }
 
         // =====================================================================
@@ -1135,6 +1488,26 @@ namespace WDE.PedalTracker
                                 v.CurrentGain, v.TargetGain,
                                 v.HasPendingTrigger ? " (defer)" : "",
                                 v.PendingNote, v.HasNewNote, v.PendingWave, v.HasNewWave);
+            }
+
+            // Per-track event log — most recent events at the bottom.
+            sb.AppendLine("Recent events per track:");
+            for (int t = 0; t < MAX_VOICES; t++)
+            {
+                bool any = false;
+                for (int i = 0; i < EVENT_LOG_SIZE; i++)
+                {
+                    if (_eventLog[t][i] != null) { any = true; break; }
+                }
+                if (!any) continue;
+                sb.AppendFormat("  -- track {0} --\n", t);
+                int start = _eventLogPos[t];
+                for (int i = 0; i < EVENT_LOG_SIZE; i++)
+                {
+                    int idx = (start + i) % EVENT_LOG_SIZE;
+                    var line = _eventLog[t][idx];
+                    if (line != null) sb.AppendFormat("    {0}\n", line);
+                }
             }
 
             string text = sb.ToString();
