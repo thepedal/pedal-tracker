@@ -8,14 +8,15 @@ sample playback with per-track effect commands, supporting **all bit depths
 and sample rates** the ReBuzz wavetable can hold, with high-quality
 interpolation up to a 32-tap polyphase windowed sinc.
 
-> **Status: v1.2** — production build.  Two effect columns per track for
-> Matilde-style chained commands, verified Matilde-compatible semantics for
-> volume column (logarithmic, amplitude=(v/128)²), `09xx` sample offset
-> (proportional to sample length), wave-change volume reset, and row-edge
-> effect clearing.  Multi-track simultaneous-note delivery and dropped-setter
-> recovery via raw `pvalues` polling so loop-wrap retriggers fire reliably.
-> Six interpolation modes, anti-click voice handling, multisample-aware layer
-> selection, transport-stop fade-out, and live wavetable invalidation.
+> **Status: v1.3** — production build with Matilde Tracker pattern import.
+> Two effect columns per track for Matilde-style chained commands; verified
+> Matilde-compatible semantics for volume column (logarithmic, amplitude=(v/128)²),
+> `09xx` sample offset (proportional to sample length), wave-change volume
+> reset, and row-edge effect clearing.  Multi-track simultaneous-note delivery
+> and dropped-setter recovery via raw `pvalues` polling so loop-wrap retriggers
+> fire reliably.  Six interpolation modes, anti-click voice handling,
+> multisample-aware layer selection, transport-stop fade-out, and live
+> wavetable invalidation.
 
 ---
 
@@ -236,7 +237,33 @@ Restart ReBuzz to pick up the new generator.
 
 ## Roadmap
 
-### v1.2 — what's new in this release
+### v1.3 — what's new in this release
+
+**Matilde import**
+
+Right-click any Pedal Tracker instance and pick a Matilde Tracker source
+from the list. The importer:
+
+- Wipes existing patterns on this Pedal Tracker instance (replace mode)
+- Expands track count to match source if needed
+- Creates one destination pattern per source pattern, preserving names
+  and length
+- Translates Note, Wave, Volume, Cmd, Arg, Cmd2, Arg2 columns
+  per-row (most values are identity since both machines share the same
+  byte conventions)
+- Logs unknown effect command bytes as warnings (e.g. Matilde's combined
+  `05`/`06` commands aren't split — use the two-column form natively if
+  you need them)
+- Leaves the song sequence alone — wire the new Pedal Tracker into your
+  sequence manually
+
+The importer reaches into Modern Pattern Editor's internal data model via
+reflection, since MPE doesn't expose a "copy patterns from machine A to
+machine B" API publicly. Failures yield a clear console message rather
+than silent corruption. Tested against Modern Pattern Editor as shipped
+with ReBuzz 1818-preview.
+
+### v1.2 — production hardening
 
 - Verified Matilde-compatible volume curve (amplitude = (v/128)²)
 - Verified Matilde-compatible `09xx` sample offset (proportional, not absolute)

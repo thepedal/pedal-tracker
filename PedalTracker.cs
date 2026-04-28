@@ -1371,6 +1371,36 @@ namespace WDE.PedalTracker
                     () => { ClearWaveCache();
                             Buzz?.DCWriteLine("[PedalTracker] wave cache cleared"); }));
 
+                // ── Import-from-Matilde entries ──────────────────────────────
+                // One entry per Matilde Tracker instance currently in the song.
+                // Selecting one wipes this Pedal Tracker's patterns and replaces
+                // them with translated copies of the chosen Matilde's patterns.
+                int matildeId = 50;
+                try
+                {
+                    var matildes = Buzz?.Song?.Machines
+                        ?.Where(m => m != null
+                                  && m.DLL?.Name != null
+                                  && m.DLL.Name.IndexOf("Matilde",
+                                        StringComparison.OrdinalIgnoreCase) >= 0)
+                        ?.ToList();
+
+                    if (matildes != null && matildes.Count > 0)
+                    {
+                        foreach (var src in matildes)
+                        {
+                            var captured = src;     // capture for closure
+                            items.Add(new MenuEntry(matildeId++,
+                                $"Import patterns from \"{src.Name}\"  (REPLACES existing)",
+                                () => RunMatildeImport(captured)));
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Buzz?.DCWriteLine($"[PedalTracker] import-menu build error: {ex.Message}");
+                }
+
                 // Interpolation submenu (flat for now; can be nested later)
                 for (int i = 0; i < Interpolation.InterpNames.Length; i++)
                 {
@@ -1460,6 +1490,41 @@ namespace WDE.PedalTracker
                         _lastSnapshotResult, WavetableAccess.LastError));
             }
             catch { }
+        }
+
+        // Run the Matilde-to-Pedal-Tracker pattern importer.  Source is a
+        // Matilde Tracker instance from the song; we are the destination.
+        // Output is logged to Buzz's debug console.
+        void RunMatildeImport(IMachine source)
+        {
+            if (source == null)
+            {
+                Buzz?.DCWriteLine("[PedalTracker] import: source machine is null");
+                return;
+            }
+            string summary;
+            try
+            {
+                summary = MatildeImport.Run(Buzz, source, host?.Machine);
+            }
+            catch (Exception ex)
+            {
+                Buzz?.DCWriteLine(
+                    $"[PedalTracker] import FAILED: {ex.GetType().Name}: {ex.Message}");
+                return;
+            }
+
+            // DCWriteLine truncates multi-line strings — split.
+            foreach (var line in summary.Split('\n'))
+            {
+                var t = line.TrimEnd('\r');
+                if (t.Length > 0) Buzz?.DCWriteLine(t);
+            }
+
+            // After import, our wave cache should still be valid (slots
+            // didn't change), but force a clear just in case sample-offset
+            // effects reference slots we haven't pre-snapshotted.
+            ClearWaveCache();
         }
 
         // Dumps the actual properties / values of the runtime IWavetable /
