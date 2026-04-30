@@ -8,18 +8,17 @@ sample playback with per-track effect commands, supporting **all bit depths
 and sample rates** the ReBuzz wavetable can hold, with high-quality
 interpolation up to a 32-tap polyphase windowed sinc.
 
-> **Status: v1.4** — production build with multi-output per track.  Each
-> instance exposes `Master` (the summed mix) plus one stereo output per
-> active track, allowing per-track external routing and effects chains.
-> Output count tracks `TrackCount` automatically.  Master volume affects
-> only the master output; per-track outputs are dry.  All v1.3 features
-> remain: Matilde Tracker pattern import, two effect columns per track,
-> verified Matilde-compatible semantics for volume curve and `09xx` sample
-> offset, wave-change volume reset, row-edge effect clearing, multi-track
-> simultaneous-note delivery, dropped-setter recovery via raw `pvalues`
-> polling, six interpolation modes, anti-click voice handling, multisample-
-> aware layer selection, transport-stop fade-out, and live wavetable
-> invalidation.
+> **Status: v1.5** — production build with master mute (pattern-automatable)
+> and configurable fade-out time.  Mute mirrors to ReBuzz's per-machine mute
+> button so the standard "process muted machines = false" setting bypasses
+> the entire render path for zero CPU when fully muted.  All v1.4 features
+> remain: multi-output per track (Master + per-track stereo outs), Matilde
+> Tracker pattern import, two effect columns per track, verified Matilde-
+> compatible semantics for volume curve and `09xx` sample offset, wave-
+> change volume reset, row-edge effect clearing, multi-track simultaneous-
+> note delivery, dropped-setter recovery via raw `pvalues` polling, six
+> interpolation modes, anti-click voice handling, multisample-aware layer
+> selection, transport-stop fade-out, and live wavetable invalidation.
 
 ---
 
@@ -240,7 +239,35 @@ Restart ReBuzz to pick up the new generator.
 
 ## Roadmap
 
-### v1.4 — what's new in this release
+### v1.5 — what's new in this release
+
+**Master mute with configurable inertia**
+
+Two new global parameters: `Mute` (switch) and `Mute Inertia` (0-500ms,
+default 50ms).  Toggling `Mute` from a pattern, the right-click menu, or
+automation triggers a smooth fade-out over the inertia time and then
+pulls down ReBuzz's per-machine mute flag.  When the user has
+**Settings → Audio → Process muted machines** turned off (the default in
+modern ReBuzz), this means the machine costs zero CPU once fully muted.
+Un-muting clears the bypass first then fades back up.
+
+The inertia parameter also covers extreme values: 0ms is a hard mute
+(may click on rich content but predictable), 500ms is a long ambient-
+style swell.  Mute affects all outputs (master AND per-track), so
+externally-routed chains go silent in sync with the master.
+
+The standard ReBuzz UI mute button still works and stays in sync with
+the parameter — clicking it reflects in the parameter and vice-versa.
+Important caveat: clicking the UI mute button hard-mutes (no fade)
+because ReBuzz's bypass check happens before our render path can
+react.  Use the parameter for smooth fades, the UI button for instant
+kill.
+
+Loading a saved song that was muted starts the machine fully silent
+instead of fading from 1.0 to 0.0 (the fade only applies to
+user-triggered mid-session toggles).
+
+### v1.4 — multi-output per track
 
 **Multi-output per track**
 

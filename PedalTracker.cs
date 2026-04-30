@@ -120,6 +120,46 @@ namespace WDE.PedalTracker
         // detection the voices would just ring out indefinitely.
         bool _wasPlaying;
 
+        // ── Master mute fade state ───────────────────────────────────────────
+        // Smooth fade between unmuted (1.0) and muted (0.0) over MuteInertia
+        // milliseconds.  Default starts unmuted, no ramp in flight.
+        float _muteGain   = 1f;     // current
+        float _muteTarget = 1f;     // ramp toward this; 1=unmuted, 0=muted
+
+        // Setting IMachine.IsMuted from the audio thread fires PropertyChanged
+        // synchronously on the audio thread; WPF data bindings (the machine
+        // view's "darken + parenthesise name when muted" logic) silently fail
+        // to update when notified off the UI thread.  Marshalling the
+        // assignment fixes the visual.  The mute behaviour itself works
+        // either way — only the redraw needs a UI-thread call.
+        void SetMachineMutedUiSafe(bool muted)
+        {
+            try
+            {
+                var m = host?.Machine;
+                if (m == null || m.IsMuted == muted) return;
+
+                var app = System.Windows.Application.Current;
+                var dispatcher = app?.Dispatcher;
+                if (dispatcher == null || dispatcher.CheckAccess())
+                {
+                    // No app yet, or already on UI thread — set directly.
+                    m.IsMuted = muted;
+                }
+                else
+                {
+                    // Marshal to UI thread; BeginInvoke is non-blocking so
+                    // the audio thread doesn't stall.
+                    dispatcher.BeginInvoke(new System.Action(() =>
+                    {
+                        try { if (host?.Machine != null) host.Machine.IsMuted = muted; }
+                        catch { }
+                    }));
+                }
+            }
+            catch { }
+        }
+
         // ── Diagnostics ──────────────────────────────────────────────────────
         long _workCalls;
         long _activeRenders;
@@ -190,6 +230,49 @@ namespace WDE.PedalTracker
             MaxValue    = 0xFFFE,
             DefValue    = 0x8000)]
         public int MasterParam { get; set; } = 0x8000;
+
+        // Master mute switch — pattern-automatable.  Mirrors to (and from)
+        // the standard ReBuzz per-machine IsMuted flag, so toggling this
+        // also toggles the UI mute button and vice-versa.  When mute is
+        // active AND the user has 'process muted machines' off in
+        // ReBuzz audio settings, ReBuzz skips Work() entirely (zero CPU).
+        // The fade is governed by MuteInertia.
+        [ParameterDecl(
+            Name        = "Mute",
+            Description = "Master mute (smooth-fades by MuteInertia)",
+            DefValue    = false)]
+        public bool MuteParam
+        {
+            get => _muteParam;
+            set
+            {
+                if (_muteParam == value) return;
+                _muteParam = value;
+                _muteTarget = value ? 0f : 1f;
+                // On song load (before any Work() has run), snap the gain
+                // to the target so we don't fade in/out from the previous
+                // state.  After audio has started, normal fade behaviour.
+                if (_workCalls == 0) _muteGain = _muteTarget;
+                // Unmute path: clear ReBuzz's zero-CPU bypass immediately
+                // so the next Work() runs and the fade-up can start.
+                // Mute path: leave IsMuted alone — Work() will set it to
+                // true once the fade-down completes (curMuteGain hits 0).
+                if (!value) SetMachineMutedUiSafe(false);
+            }
+        }
+        bool _muteParam = false;
+
+        // Mute fade time, in milliseconds.  0 = instant (hard mute, may
+        // click); typical values 5-100ms for clean toggles.  Stored as
+        // an integer count of ms so it round-trips cleanly through saves.
+        [ParameterDecl(
+            Name            = "Mute Inertia",
+            Description     = "Mute fade time in ms (0 = instant)",
+            MinValue        = 0,
+            MaxValue        = 500,
+            DefValue        = 50,
+            ValueDescriptor = Descriptors.Milliseconds)]
+        public int MuteInertiaParam { get; set; } = 50;
 
         // Interpolation method as a global parameter so it persists with the
         // song.  Also exposed via the right-click ▸ Interpolation Quality menu.
@@ -465,6 +548,29 @@ namespace WDE.PedalTracker
             int sr = host?.MasterInfo?.SamplesPerSec ?? 0;
             if (sr > 0) _engineRate = sr;
 
+            // ── Sync UI mute button → Mute parameter ─────────────────────────
+            // The user can click the mute button on the machine's UI which
+            // directly toggles IMachine.IsMuted without going through our
+            // parameter setter.  Detect that change and update MuteParam to
+            // match, so the parameter and the UI stay consistent.  We only
+            // care about the case where the user *un*muted via the button,
+            // since for muting the parameter setter would have been called.
+            // But to be robust, mirror in both directions whenever the values
+            // disagree AND we're not already mid-fade (to avoid races with
+            // an ongoing fade triggered by the parameter side).
+            try
+            {
+                bool uiMuted = host?.Machine?.IsMuted ?? false;
+                if (uiMuted != _muteParam && _muteGain == _muteTarget)
+                {
+                    // UI changed from somewhere we didn't see; update the
+                    // parameter to match (this fires the setter, which sets
+                    // _muteTarget appropriately and starts a fresh ramp).
+                    MuteParam = uiMuted;
+                }
+            }
+            catch { }
+
             // Detect a new pattern row.  Song.PlayPosition advances by 1 per
             // tick and snaps to LoopStart on song-loop wrap; any change in
             // its value is a new row.  Far more reliable than watching
@@ -544,29 +650,71 @@ namespace WDE.PedalTracker
                 VoiceRender.Render(v, tL[t], tR[t], n, interp, _engineRate, 1f);
             }
 
+            // ── Master mute fade trajectory for this block ───────────────────
+            // Compute the gain at the start of this block and the gain at
+            // the end; both publish loops then linearly interpolate per
+            // sample.  At MuteInertia = 0 the fade is "instant" (one block,
+            // about 5ms — still avoids the worst clicks).  At higher values
+            // the fade spans several blocks for a smooth transition.
+            float muteStart = _muteGain;
+            float muteEnd;
+            if (_muteGain == _muteTarget)
+            {
+                // Already at target — no movement, no per-sample math needed.
+                muteEnd = _muteGain;
+            }
+            else
+            {
+                int inertiaMs = MuteInertiaParam;
+                if (inertiaMs <= 0)
+                {
+                    // Instant: snap to target.  Single-block ramp inside the
+                    // publish loop still gives a one-sample-per-output fade,
+                    // which avoids hard zero-crossing clicks.
+                    muteEnd = _muteTarget;
+                }
+                else
+                {
+                    int   inertiaSamples = (int)((inertiaMs / 1000f) * _engineRate);
+                    if (inertiaSamples < 1) inertiaSamples = 1;
+                    float step           = (n / (float)inertiaSamples);
+                    if (_muteTarget > _muteGain)
+                        muteEnd = System.Math.Min(_muteTarget, _muteGain + step);
+                    else
+                        muteEnd = System.Math.Max(_muteTarget, _muteGain - step);
+                }
+            }
+            _muteGain = muteEnd;
+
             // ── Publish to outputs ───────────────────────────────────────────
             // ReBuzz Sample is ±32768 floats — we render in normalised ±1.0
-            // and scale at publish time.
+            // and scale at publish time.  The mute fade gain multiplies on
+            // top of master (for out 0) or alone (for per-track outs), since
+            // mute should silence ALL outputs including externally-routed
+            // per-track signal.
             const float OUT_SCALE = 32768f;
             int outCount = output.Count;
+            float invN  = (n > 1) ? 1f / (n - 1) : 0f;
+            float gainDelta = muteEnd - muteStart;
 
-            // Out 0 — summed master with master gain applied.
+            // Out 0 — summed master with master gain * mute fade.
             if (outCount > 0 && output[0] != null)
             {
                 var dst = output[0];
                 int copy = System.Math.Min(n, dst.Length);
                 for (int i = 0; i < copy; i++)
                 {
+                    float mg = muteStart + gainDelta * (i * invN);
                     float l = 0f, r = 0f;
                     for (int t = 0; t < MAX_VOICES; t++) { l += tL[t][i]; r += tR[t][i]; }
-                    dst[i].L = l * master * OUT_SCALE;
-                    dst[i].R = r * master * OUT_SCALE;
+                    dst[i].L = l * master * mg * OUT_SCALE;
+                    dst[i].R = r * master * mg * OUT_SCALE;
                 }
             }
 
-            // Outs 1..N — per-track dry, no master gain.
-            // outputs above (TrackCount + 1) are never allocated by ReBuzz, so
-            // outCount limits us naturally.  Still, guard against MAX_VOICES.
+            // Outs 1..N — per-track dry (no master gain), but still affected
+            // by the mute fade so an external chain doesn't keep getting
+            // signal when the user mutes the machine.
             int maxTrackOut = System.Math.Min(outCount - 1, MAX_VOICES);
             for (int t = 0; t < maxTrackOut; t++)
             {
@@ -576,15 +724,28 @@ namespace WDE.PedalTracker
                 float[] sL = tL[t], sR = tR[t];
                 for (int i = 0; i < copy; i++)
                 {
-                    dst[i].L = sL[i] * OUT_SCALE;
-                    dst[i].R = sR[i] * OUT_SCALE;
+                    float mg = muteStart + gainDelta * (i * invN);
+                    dst[i].L = sL[i] * mg * OUT_SCALE;
+                    dst[i].R = sR[i] * mg * OUT_SCALE;
                 }
             }
 
+            // ── Hand off to the zero-CPU bypass once the fade-down completes
+            // Once the mute fade has finished going to zero, ask ReBuzz to
+            // mark us as muted.  When the user has 'process muted machines'
+            // = false (Settings → Audio), ReBuzz then skips Work() entirely
+            // (MachineWorkInstance.cs:118 short-circuits before our render
+            // path runs).  When the user toggles unmute, MuteParam's setter
+            // immediately clears IsMuted so we get called again.
+            if (_muteTarget == 0f && _muteGain <= 1e-4f)
+                SetMachineMutedUiSafe(true);
+
             if (anyActive) _activeRenders++;
 
-            // Returning false when silent lets ReBuzz skip downstream effects
-            return anyActive;
+            // Returning false when silent lets ReBuzz skip downstream effects.
+            // Also report inactive when fully muted, so downstream effects
+            // can skip their own work.
+            return anyActive && _muteGain > 1e-4f;
         }
 
         // =====================================================================
