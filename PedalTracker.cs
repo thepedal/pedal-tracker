@@ -126,6 +126,24 @@ namespace WDE.PedalTracker
         float _muteGain   = 1f;     // current
         float _muteTarget = 1f;     // ramp toward this; 1=unmuted, 0=muted
 
+        // ── Per-track mute fade state ────────────────────────────────────────
+        // 16 independent track mutes that affect just their own track's
+        // contribution to BOTH the master mix (out 0) and that track's
+        // dedicated multi-out channel (out N+1).  These are deliberately
+        // independent of the main IMachine.IsMuted / MuteParam — they just
+        // gate the render audio for their track, no zero-CPU bypass.
+        // Same fade time constant (MuteInertia) as the master mute.
+        readonly float[] _trackMuteGain   = AllocOnes();
+        readonly float[] _trackMuteTarget = AllocOnes();
+        readonly bool[]  _trackMuteParam  = new bool[MAX_VOICES];
+
+        static float[] AllocOnes()
+        {
+            var a = new float[MAX_VOICES];
+            for (int i = 0; i < MAX_VOICES; i++) a[i] = 1f;
+            return a;
+        }
+
         // Setting IMachine.IsMuted from the audio thread fires PropertyChanged
         // synchronously on the audio thread; WPF data bindings (the machine
         // view's "darken + parenthesise name when muted" logic) silently fail
@@ -265,6 +283,7 @@ namespace WDE.PedalTracker
         // Mute fade time, in milliseconds.  0 = instant (hard mute, may
         // click); typical values 5-100ms for clean toggles.  Stored as
         // an integer count of ms so it round-trips cleanly through saves.
+        // Shared by both master mute and all per-track mutes.
         [ParameterDecl(
             Name            = "Mute Inertia",
             Description     = "Mute fade time in ms (0 = instant)",
@@ -273,6 +292,74 @@ namespace WDE.PedalTracker
             DefValue        = 50,
             ValueDescriptor = Descriptors.Milliseconds)]
         public int MuteInertiaParam { get; set; } = 50;
+
+        // ── Per-track mute switches (16 of them, one per possible track) ─────
+        // Always 16 declared regardless of TrackCount.  Switches for tracks
+        // that don't currently exist still act as state holders but have no
+        // audible effect (no voice activates on a non-existent track).
+        // Each switch is independent of IMachine.IsMuted and the master Mute
+        // parameter — they just gate that track's audio in the render path.
+        // Shared MuteInertia governs all fade times.
+
+        // Centralised setter used by all 16 individual property setters.
+        void SetTrackMute(int track, bool value)
+        {
+            if ((uint)track >= MAX_VOICES) return;
+            if (_trackMuteParam[track] == value) return;
+            _trackMuteParam[track]  = value;
+            _trackMuteTarget[track] = value ? 0f : 1f;
+            // On song load (before any Work() has run), snap to target so
+            // we don't fade in/out from a stale prior state.
+            if (_workCalls == 0) _trackMuteGain[track] = _trackMuteTarget[track];
+        }
+
+        [ParameterDecl(Name = "Mute Track 1",  Description = "Mute track 1 (fades by Mute Inertia)",  DefValue = false)]
+        public bool MuteT1  { get => _trackMuteParam[0];  set => SetTrackMute(0,  value); }
+
+        [ParameterDecl(Name = "Mute Track 2",  Description = "Mute track 2",  DefValue = false)]
+        public bool MuteT2  { get => _trackMuteParam[1];  set => SetTrackMute(1,  value); }
+
+        [ParameterDecl(Name = "Mute Track 3",  Description = "Mute track 3",  DefValue = false)]
+        public bool MuteT3  { get => _trackMuteParam[2];  set => SetTrackMute(2,  value); }
+
+        [ParameterDecl(Name = "Mute Track 4",  Description = "Mute track 4",  DefValue = false)]
+        public bool MuteT4  { get => _trackMuteParam[3];  set => SetTrackMute(3,  value); }
+
+        [ParameterDecl(Name = "Mute Track 5",  Description = "Mute track 5",  DefValue = false)]
+        public bool MuteT5  { get => _trackMuteParam[4];  set => SetTrackMute(4,  value); }
+
+        [ParameterDecl(Name = "Mute Track 6",  Description = "Mute track 6",  DefValue = false)]
+        public bool MuteT6  { get => _trackMuteParam[5];  set => SetTrackMute(5,  value); }
+
+        [ParameterDecl(Name = "Mute Track 7",  Description = "Mute track 7",  DefValue = false)]
+        public bool MuteT7  { get => _trackMuteParam[6];  set => SetTrackMute(6,  value); }
+
+        [ParameterDecl(Name = "Mute Track 8",  Description = "Mute track 8",  DefValue = false)]
+        public bool MuteT8  { get => _trackMuteParam[7];  set => SetTrackMute(7,  value); }
+
+        [ParameterDecl(Name = "Mute Track 9",  Description = "Mute track 9",  DefValue = false)]
+        public bool MuteT9  { get => _trackMuteParam[8];  set => SetTrackMute(8,  value); }
+
+        [ParameterDecl(Name = "Mute Track 10", Description = "Mute track 10", DefValue = false)]
+        public bool MuteT10 { get => _trackMuteParam[9];  set => SetTrackMute(9,  value); }
+
+        [ParameterDecl(Name = "Mute Track 11", Description = "Mute track 11", DefValue = false)]
+        public bool MuteT11 { get => _trackMuteParam[10]; set => SetTrackMute(10, value); }
+
+        [ParameterDecl(Name = "Mute Track 12", Description = "Mute track 12", DefValue = false)]
+        public bool MuteT12 { get => _trackMuteParam[11]; set => SetTrackMute(11, value); }
+
+        [ParameterDecl(Name = "Mute Track 13", Description = "Mute track 13", DefValue = false)]
+        public bool MuteT13 { get => _trackMuteParam[12]; set => SetTrackMute(12, value); }
+
+        [ParameterDecl(Name = "Mute Track 14", Description = "Mute track 14", DefValue = false)]
+        public bool MuteT14 { get => _trackMuteParam[13]; set => SetTrackMute(13, value); }
+
+        [ParameterDecl(Name = "Mute Track 15", Description = "Mute track 15", DefValue = false)]
+        public bool MuteT15 { get => _trackMuteParam[14]; set => SetTrackMute(14, value); }
+
+        [ParameterDecl(Name = "Mute Track 16", Description = "Mute track 16", DefValue = false)]
+        public bool MuteT16 { get => _trackMuteParam[15]; set => SetTrackMute(15, value); }
 
         // Interpolation method as a global parameter so it persists with the
         // song.  Also exposed via the right-click ▸ Interpolation Quality menu.
@@ -656,65 +743,63 @@ namespace WDE.PedalTracker
             // sample.  At MuteInertia = 0 the fade is "instant" (one block,
             // about 5ms — still avoids the worst clicks).  At higher values
             // the fade spans several blocks for a smooth transition.
+            int   inertiaMs      = MuteInertiaParam;
+            int   inertiaSamples = (inertiaMs <= 0) ? 0
+                                 : System.Math.Max(1, (int)((inertiaMs / 1000f) * _engineRate));
+
             float muteStart = _muteGain;
-            float muteEnd;
-            if (_muteGain == _muteTarget)
-            {
-                // Already at target — no movement, no per-sample math needed.
-                muteEnd = _muteGain;
-            }
-            else
-            {
-                int inertiaMs = MuteInertiaParam;
-                if (inertiaMs <= 0)
-                {
-                    // Instant: snap to target.  Single-block ramp inside the
-                    // publish loop still gives a one-sample-per-output fade,
-                    // which avoids hard zero-crossing clicks.
-                    muteEnd = _muteTarget;
-                }
-                else
-                {
-                    int   inertiaSamples = (int)((inertiaMs / 1000f) * _engineRate);
-                    if (inertiaSamples < 1) inertiaSamples = 1;
-                    float step           = (n / (float)inertiaSamples);
-                    if (_muteTarget > _muteGain)
-                        muteEnd = System.Math.Min(_muteTarget, _muteGain + step);
-                    else
-                        muteEnd = System.Math.Max(_muteTarget, _muteGain - step);
-                }
-            }
+            float muteEnd   = AdvanceFade(_muteGain, _muteTarget, n, inertiaSamples);
             _muteGain = muteEnd;
+
+            // ── Per-track mute fade trajectories ─────────────────────────────
+            // Same logic as master, applied independently to each of the 16
+            // tracks.  Stored in stack-allocated spans so the inner sample
+            // loop can read them directly.  Trajectories are computed even
+            // for inactive tracks so a track that becomes active mid-fade
+            // won't snap audibly.
+            System.Span<float> tmStart = stackalloc float[MAX_VOICES];
+            System.Span<float> tmEnd   = stackalloc float[MAX_VOICES];
+            for (int t = 0; t < MAX_VOICES; t++)
+            {
+                tmStart[t] = _trackMuteGain[t];
+                tmEnd[t]   = AdvanceFade(_trackMuteGain[t], _trackMuteTarget[t], n, inertiaSamples);
+                _trackMuteGain[t] = tmEnd[t];
+            }
 
             // ── Publish to outputs ───────────────────────────────────────────
             // ReBuzz Sample is ±32768 floats — we render in normalised ±1.0
-            // and scale at publish time.  The mute fade gain multiplies on
-            // top of master (for out 0) or alone (for per-track outs), since
-            // mute should silence ALL outputs including externally-routed
-            // per-track signal.
+            // and scale at publish time.  Each track's contribution is gated
+            // by its own per-track mute fade; the whole machine is then
+            // gated by the master mute fade (out 0 also picks up MasterParam).
             const float OUT_SCALE = 32768f;
             int outCount = output.Count;
             float invN  = (n > 1) ? 1f / (n - 1) : 0f;
             float gainDelta = muteEnd - muteStart;
 
-            // Out 0 — summed master with master gain * mute fade.
+            // Out 0 — summed master with master gain * master mute fade.
+            // Each track inside the sum is gated by its own per-track fade.
             if (outCount > 0 && output[0] != null)
             {
                 var dst = output[0];
                 int copy = System.Math.Min(n, dst.Length);
                 for (int i = 0; i < copy; i++)
                 {
-                    float mg = muteStart + gainDelta * (i * invN);
+                    float u  = i * invN;
+                    float mg = muteStart + gainDelta * u;
                     float l = 0f, r = 0f;
-                    for (int t = 0; t < MAX_VOICES; t++) { l += tL[t][i]; r += tR[t][i]; }
+                    for (int t = 0; t < MAX_VOICES; t++)
+                    {
+                        float tg = tmStart[t] + (tmEnd[t] - tmStart[t]) * u;
+                        l += tL[t][i] * tg;
+                        r += tR[t][i] * tg;
+                    }
                     dst[i].L = l * master * mg * OUT_SCALE;
                     dst[i].R = r * master * mg * OUT_SCALE;
                 }
             }
 
-            // Outs 1..N — per-track dry (no master gain), but still affected
-            // by the mute fade so an external chain doesn't keep getting
-            // signal when the user mutes the machine.
+            // Outs 1..N — per-track dry (no master gain), gated by both the
+            // track's own mute and the master mute.
             int maxTrackOut = System.Math.Min(outCount - 1, MAX_VOICES);
             for (int t = 0; t < maxTrackOut; t++)
             {
@@ -722,11 +807,16 @@ namespace WDE.PedalTracker
                 if (dst == null) continue;     // unconnected
                 int copy = System.Math.Min(n, dst.Length);
                 float[] sL = tL[t], sR = tR[t];
+                float tStart = tmStart[t];
+                float tEnd   = tmEnd[t];
+                float tDelta = tEnd - tStart;
                 for (int i = 0; i < copy; i++)
                 {
-                    float mg = muteStart + gainDelta * (i * invN);
-                    dst[i].L = sL[i] * mg * OUT_SCALE;
-                    dst[i].R = sR[i] * mg * OUT_SCALE;
+                    float u  = i * invN;
+                    float mg = muteStart + gainDelta * u;
+                    float tg = tStart + tDelta * u;
+                    dst[i].L = sL[i] * tg * mg * OUT_SCALE;
+                    dst[i].R = sR[i] * tg * mg * OUT_SCALE;
                 }
             }
 
@@ -746,6 +836,21 @@ namespace WDE.PedalTracker
             // Also report inactive when fully muted, so downstream effects
             // can skip their own work.
             return anyActive && _muteGain > 1e-4f;
+        }
+
+        // Advance a fade gain toward its target by one Work block's worth.
+        // Returns the gain at the end of the block; the caller stores this
+        // back to seed the next block.  When inertiaSamples == 0 the fade
+        // snaps to target this block (the publish loop's per-sample lerp
+        // still makes it a one-block ramp, killing zero-crossing clicks).
+        static float AdvanceFade(float current, float target, int n, int inertiaSamples)
+        {
+            if (current == target) return current;
+            if (inertiaSamples <= 0) return target;
+            float step = n / (float)inertiaSamples;
+            return target > current
+                ? System.Math.Min(target, current + step)
+                : System.Math.Max(target, current - step);
         }
 
         // =====================================================================

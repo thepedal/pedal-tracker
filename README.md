@@ -8,17 +8,21 @@ sample playback with per-track effect commands, supporting **all bit depths
 and sample rates** the ReBuzz wavetable can hold, with high-quality
 interpolation up to a 32-tap polyphase windowed sinc.
 
-> **Status: v1.5** — production build with master mute (pattern-automatable)
-> and configurable fade-out time.  Mute mirrors to ReBuzz's per-machine mute
-> button so the standard "process muted machines = false" setting bypasses
-> the entire render path for zero CPU when fully muted.  All v1.4 features
-> remain: multi-output per track (Master + per-track stereo outs), Matilde
-> Tracker pattern import, two effect columns per track, verified Matilde-
-> compatible semantics for volume curve and `09xx` sample offset, wave-
-> change volume reset, row-edge effect clearing, multi-track simultaneous-
-> note delivery, dropped-setter recovery via raw `pvalues` polling, six
-> interpolation modes, anti-click voice handling, multisample-aware layer
-> selection, transport-stop fade-out, and live wavetable invalidation.
+> **Status: v1.6** — production build with per-track mute switches alongside
+> the master mute.  16 independent global parameters (Mute Track 1..16) gate
+> each track's audio in both the master mix and its multi-out channel,
+> sharing the existing Mute Inertia time constant.  Per-track mutes are
+> deliberately independent of the main `IMachine.IsMuted` so muting drums
+> while leaving hats playing doesn't accidentally trigger ReBuzz's
+> zero-CPU bypass.  All v1.5 features remain: master mute (pattern-
+> automatable) with configurable fade-out time, multi-output per track,
+> Matilde Tracker pattern import, two effect columns per track, verified
+> Matilde-compatible semantics for volume curve and `09xx` sample offset,
+> wave-change volume reset, row-edge effect clearing, multi-track
+> simultaneous-note delivery, dropped-setter recovery via raw `pvalues`
+> polling, six interpolation modes, anti-click voice handling, multisample-
+> aware layer selection, transport-stop fade-out, and live wavetable
+> invalidation.
 
 ---
 
@@ -239,7 +243,28 @@ Restart ReBuzz to pick up the new generator.
 
 ## Roadmap
 
-### v1.5 — what's new in this release
+### v1.6 — what's new in this release
+
+**Per-track mute switches**
+
+Sixteen new global parameters (`Mute Track 1` through `Mute Track 16`)
+that gate each track's audio independently in both the master mix and
+the per-track multi-out channel.  Use them to mute the kick and snare
+drums while leaving hi-hats playing — a core tracker workflow.
+
+The 16 switches share the existing `Mute Inertia` time constant, so
+they all fade with the same character as the master mute.  They are
+deliberately independent of the master `Mute` parameter and the
+`IMachine.IsMuted` UI button — switching them off does not trigger
+ReBuzz's zero-CPU bypass, since the machine as a whole is still
+producing audio (just not for the muted tracks).
+
+Switches for tracks beyond the current `TrackCount` are still
+declared as parameters (the global parameter list is fixed at
+machine creation), but have no audible effect since no voices are
+ever active on those slots.
+
+### v1.5 — master mute with inertia
 
 **Master mute with configurable inertia**
 
