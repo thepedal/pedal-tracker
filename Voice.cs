@@ -184,6 +184,25 @@ namespace WDE.PedalTracker
             float curGain = v.CurrentGain;
             float tgtGain = v.TargetGain;
 
+            // ── Interpolation bypass when sample-rate-conversion is identity ──
+            // When inc == 1.0 (the wave is being played at exactly its native
+            // rate), the read position advances by exactly 1 per sample, frac
+            // stays 0, and EVERY interpolator (Linear / Cubic / B-Spline /
+            // Sinc16 / Sinc32) reduces mathematically to src[i0].  The strict
+            // eligibility check (no active slides, integer Pos) guarantees
+            // this for the whole block — once integer pos starts integer-stepping
+            // by 1, it stays integer.  Forcing the local switch dispatch to
+            // Interp.None for this block elides 16-32 multiply-adds per output
+            // sample on Sinc paths with bit-identical output.  Cost is zero
+            // when bypass doesn't apply: one comparison, one assignment.
+            Interp effectiveInterp =
+                (inc == 1.0
+                 && !v.PortaActive
+                 && !v.VibratoActive
+                 && pos == (int)pos)
+                ? Interp.None
+                : interp;
+
             for (int i = 0; i < n; i++)
             {
                 // ── Envelope ramp ─────────────────────────────────────────────
@@ -235,6 +254,14 @@ namespace WDE.PedalTracker
                         dir       = v.PingPongDir;
                         amp       = v.Volume * snap.Volume * masterGain;
 
+                        // Re-evaluate bypass for the new wave/note.  The
+                        // PortaActive/VibratoActive flags were just cleared
+                        // above, so we only need to recheck inc and pos.
+                        effectiveInterp =
+                            (inc == 1.0 && pos == (int)pos)
+                            ? Interp.None
+                            : interp;
+
                         curGain = 0f;
                         tgtGain = 1f;
                     }
@@ -285,7 +312,7 @@ namespace WDE.PedalTracker
                 float  frac = (float)(pos - i0);
 
                 float l, r;
-                switch (interp)
+                switch (effectiveInterp)
                 {
                     case Interp.None:
                         l = Interpolation.None(sL, i0);
