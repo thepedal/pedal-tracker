@@ -178,6 +178,28 @@ namespace WDE.PedalTracker
             catch { }
         }
 
+        // Push a value to one of our own global parameters via ReBuzz's
+        // parameter machinery (parameter.SetValue), so the change actually
+        // persists in the song.  Writing directly to our auto-property
+        // updates the C# field but does NOT update ReBuzz's internal
+        // ParameterCore.values dictionary, which is what
+        // BMXMLFile.cs:858 reads at save time — so direct writes get
+        // dropped on the next save/load cycle.  Used by the right-click
+        // menu and any other UI we expose for our own globals.
+        void WritebackParameter(string name, int value)
+        {
+            try
+            {
+                var groups = host?.Machine?.ParameterGroups;
+                if (groups == null || groups.Count < 2) return;
+                foreach (var p in groups[1].Parameters)
+                {
+                    if (p?.Name == name) { p.SetValue(0, value); return; }
+                }
+            }
+            catch { }
+        }
+
         // ── Diagnostics ──────────────────────────────────────────────────────
         long _workCalls;
         long _activeRenders;
@@ -635,28 +657,22 @@ namespace WDE.PedalTracker
             int sr = host?.MasterInfo?.SamplesPerSec ?? 0;
             if (sr > 0) _engineRate = sr;
 
-            // ── Sync UI mute button → Mute parameter ─────────────────────────
-            // The user can click the mute button on the machine's UI which
-            // directly toggles IMachine.IsMuted without going through our
-            // parameter setter.  Detect that change and update MuteParam to
-            // match, so the parameter and the UI stay consistent.  We only
-            // care about the case where the user *un*muted via the button,
-            // since for muting the parameter setter would have been called.
-            // But to be robust, mirror in both directions whenever the values
-            // disagree AND we're not already mid-fade (to avoid races with
-            // an ongoing fade triggered by the parameter side).
-            try
-            {
-                bool uiMuted = host?.Machine?.IsMuted ?? false;
-                if (uiMuted != _muteParam && _muteGain == _muteTarget)
-                {
-                    // UI changed from somewhere we didn't see; update the
-                    // parameter to match (this fires the setter, which sets
-                    // _muteTarget appropriately and starts a fresh ramp).
-                    MuteParam = uiMuted;
-                }
-            }
-            catch { }
+            // ── Master mute is parameter-authoritative ───────────────────────
+            // The MuteParam property is the source of truth.  Each Work cycle
+            // we re-assert IMachine.IsMuted to match: when fully muted (gain
+            // dropped to zero) we set IsMuted=true so ReBuzz can engage its
+            // zero-CPU bypass; otherwise IsMuted=false so Work() keeps being
+            // called.  This is idempotent — SetMachineMutedUiSafe short-
+            // circuits when already at the target state — so calling every
+            // Work has near-zero cost.  Clicking the UI mute button while
+            // the parameter says unmute will visibly toggle for one Work
+            // cycle (~5 ms) then snap back: the parameter wins.
+            // (Earlier versions tried bidirectional sync, which raced with
+            // the Dispatcher.BeginInvoke that updates IsMuted on the UI
+            // thread — peer-controlled mutes on multiple instances would
+            // sometimes flip the wrong direction.)
+            bool wantMuted = _muteParam && _muteGain <= 1e-4f;
+            SetMachineMutedUiSafe(wantMuted);
 
             // Detect a new pattern row.  Song.PlayPosition advances by 1 per
             // tick and snaps to LoopStart on song-loop wrap; any change in
@@ -820,15 +836,10 @@ namespace WDE.PedalTracker
                 }
             }
 
-            // ── Hand off to the zero-CPU bypass once the fade-down completes
-            // Once the mute fade has finished going to zero, ask ReBuzz to
-            // mark us as muted.  When the user has 'process muted machines'
-            // = false (Settings → Audio), ReBuzz then skips Work() entirely
-            // (MachineWorkInstance.cs:118 short-circuits before our render
-            // path runs).  When the user toggles unmute, MuteParam's setter
-            // immediately clears IsMuted so we get called again.
-            if (_muteTarget == 0f && _muteGain <= 1e-4f)
-                SetMachineMutedUiSafe(true);
+            // (Zero-CPU bypass is engaged from the top-of-Work assertion
+            // above — once the fade reaches zero, IsMuted goes true and
+            // ReBuzz's MachineWorkInstance.cs:118 short-circuits Work() on
+            // the next call when 'process muted machines' is false.)
 
             if (anyActive) _activeRenders++;
 
@@ -1778,13 +1789,15 @@ namespace WDE.PedalTracker
                     Buzz?.DCWriteLine($"[PedalTracker] import-menu build error: {ex.Message}");
                 }
 
-                // Interpolation submenu (flat for now; can be nested later)
+                // Interpolation submenu (flat for now; can be nested later).
+                // Writes go through ReBuzz's parameter machinery so the
+                // change persists in the saved song.  See WritebackParameter.
                 for (int i = 0; i < Interpolation.InterpNames.Length; i++)
                 {
                     int captured = i;
                     items.Add(new MenuEntry(100 + i,
                         $"Interpolation: {Interpolation.InterpNames[i]}",
-                        () => InterpParam = captured)
+                        () => WritebackParameter("Interpolation", captured))
                     {
                         IsCheckable = true,
                         IsChecked   = (InterpParam == captured),
