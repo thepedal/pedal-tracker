@@ -8,21 +8,21 @@ sample playback with per-track effect commands, supporting **all bit depths
 and sample rates** the ReBuzz wavetable can hold, with high-quality
 interpolation up to a 32-tap polyphase windowed sinc.
 
-> **Status: v1.6** — production build with per-track mute switches alongside
-> the master mute.  16 independent global parameters (Mute Track 1..16) gate
-> each track's audio in both the master mix and its multi-out channel,
-> sharing the existing Mute Inertia time constant.  Per-track mutes are
-> deliberately independent of the main `IMachine.IsMuted` so muting drums
-> while leaving hats playing doesn't accidentally trigger ReBuzz's
-> zero-CPU bypass.  All v1.5 features remain: master mute (pattern-
-> automatable) with configurable fade-out time, multi-output per track,
-> Matilde Tracker pattern import, two effect columns per track, verified
-> Matilde-compatible semantics for volume curve and `09xx` sample offset,
-> wave-change volume reset, row-edge effect clearing, multi-track
-> simultaneous-note delivery, dropped-setter recovery via raw `pvalues`
-> polling, six interpolation modes, anti-click voice handling, multisample-
-> aware layer selection, transport-stop fade-out, and live wavetable
-> invalidation.
+> **Status: v1.6.3** — production build.  Fixes a bypass-resume bug where
+> peer-controlled toggling of master mute on multiple instances would
+> sometimes cause audio skipping or missed pattern rows when un-muting.
+> Root cause: ReBuzz's zero-CPU mute bypass (when 'Process muted machines'
+> is off) skips Work() but Tick() keeps firing, so per-row setters
+> accumulate stale pending state during the muted period.  Resume now
+> detects this and discards the stale state so the next genuine pattern
+> row triggers cleanly in phase.  All v1.6 features remain: 16 per-track
+> mute switches, master mute with configurable inertia, multi-output per
+> track, interpolation bypass when playback is at root pitch, Matilde
+> Tracker pattern import, two effect columns per track, verified
+> Matilde-compatible semantics, dropped-setter recovery via raw
+> `pvalues` polling, six interpolation modes, anti-click voice handling,
+> multisample-aware layer selection, transport-stop fade-out, and live
+> wavetable invalidation.
 
 ---
 
@@ -243,7 +243,36 @@ Restart ReBuzz to pick up the new generator.
 
 ## Roadmap
 
-### v1.6 — what's new in this release
+### v1.6.3 — bypass-resume bug fix
+
+In v1.5/v1.6 the master mute used ReBuzz's per-machine `IsMuted` to
+engage zero-CPU bypass once the fade reached zero.  This works fine
+for a single instance, but with peer control toggling mute on
+multiple instances simultaneously (e.g. flipping between groups of
+{a,c,e,g} and {b,d,f,h} trackers), audio could "skip" — beats not
+switching cleanly even with identical patterns.
+
+The cause: when ReBuzz's bypass is active, our Work() doesn't run,
+but `Tick()` still fires every audio buffer.  Per-row pattern setters
+keep delivering data, accumulating stale `PendingNote` / `PendingWave`
+/ `PendingCmd` etc. in voices over potentially many rows.  Active
+voices are also frozen mid-render — their `Pos` doesn't advance.
+On unmute, the latest-but-stale pending state would trigger a note
+from a row that's now in the past, and any frozen voice would resume
+playing the wrong moment of its sample.
+
+Fix: detect resume from bypass (previous Work observed `IsMuted=true`,
+this Work sees `false`, AND no Work cycles ran during the muted
+period) and call `Voice.DiscardForResume()` on every voice — clears
+all `HasNew*` flags, deactivates voices, clears active effect /
+vibrato / portamento / sub-tick scheduling state, but PRESERVES
+`ActiveWaveSlot` (so a note-only row after resume still knows which
+sample to play) and per-track `Volume` (so the column setting
+survives the mute).  Trade-off: at most one row of pattern data is
+lost across the mute boundary, in exchange for clean phase-aligned
+resume and zero CPU during the muted period.
+
+### v1.6 — per-track mute switches
 
 **Per-track mute switches**
 

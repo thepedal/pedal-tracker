@@ -120,6 +120,21 @@ namespace WDE.PedalTracker
         // detection the voices would just ring out indefinitely.
         bool _wasPlaying;
 
+        // ── Bypass-resume detection ──────────────────────────────────────────
+        // Once we set IMachine.IsMuted = true, ReBuzz with 'Process muted
+        // machines' = false skips Work() entirely while still calling Tick().
+        // That means setters keep firing as the pattern engine ticks past
+        // rows — accumulating stale pending state in voices — but no Render
+        // happens.  When we resume, we have to discard that stale state to
+        // avoid late-triggering notes from rows that are now in the past.
+        // The detection is: previous Work cycle observed IsMuted=true, this
+        // Work cycle sees IsMuted=false, AND no Work cycles happened during
+        // the muted period (so we know the bypass was actually engaged —
+        // distinct from the ProcessMutedMachines=true path where Work runs
+        // throughout and pending state never accumulates).
+        bool _prevIsMuted;
+        int  _muteCyclesObservedInWork;
+
         // ── Master mute fade state ───────────────────────────────────────────
         // Smooth fade between unmuted (1.0) and muted (0.0) over MuteInertia
         // milliseconds.  Default starts unmuted, no ramp in flight.
@@ -673,6 +688,34 @@ namespace WDE.PedalTracker
             // sometimes flip the wrong direction.)
             bool wantMuted = _muteParam && _muteGain <= 1e-4f;
             SetMachineMutedUiSafe(wantMuted);
+
+            // ── Detect resume from zero-CPU bypass ───────────────────────────
+            // If ReBuzz bypassed our Work() during a muted period (which it
+            // does when Settings → Audio → 'Process muted machines' is off
+            // AND IMachine.IsMuted is true), our setters kept firing during
+            // that period — see ReBuzz's MachineWorkInstance.Tick at line 568,
+            // which is called regardless of mute state — so PendingNote /
+            // PendingWave / PendingCmd etc. accumulated stale data from rows
+            // that have now passed.  Any active voice's Pos is also frozen
+            // mid-sample, which would play out of phase with the song on
+            // resume.  Detect the resume by observing IsMuted true→false
+            // across Work calls AND zero Work cycles happened during the
+            // muted period; in that case discard the stale state so the
+            // tracker resumes silently and the next genuine pattern row
+            // triggers cleanly in phase with the song.
+            bool isMutedNow = host?.Machine?.IsMuted ?? false;
+            if (_prevIsMuted && !isMutedNow && _muteCyclesObservedInWork == 0)
+            {
+                for (int t = 0; t < MAX_VOICES; t++)
+                    _voices[t].DiscardForResume();
+                // Reset row-detection too: the resume row is unambiguously a
+                // new row, so the next genuine pattern setter fires through.
+                _prevSongPos = int.MinValue;
+            }
+            _prevIsMuted = isMutedNow;
+            _muteCyclesObservedInWork = isMutedNow
+                ? _muteCyclesObservedInWork + 1
+                : 0;
 
             // Detect a new pattern row.  Song.PlayPosition advances by 1 per
             // tick and snaps to LoopStart on song-loop wrap; any change in
