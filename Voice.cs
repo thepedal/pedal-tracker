@@ -134,49 +134,6 @@ namespace WDE.PedalTracker
             PendingSnap = null;
             PendingMidi = 0; PendingPos = 0;
         }
-
-        /// <summary>
-        /// Drop transient state on resume from a zero-CPU mute bypass.
-        /// Setters fire during the bypass period (Tick keeps running) but
-        /// Work doesn't, so the latest-but-stale pending-row data has
-        /// accumulated and any active voice has been frozen mid-render.
-        /// Resuming with that state in place would either trigger a note
-        /// from a row in the past, or continue a sample from its frozen
-        /// position — either way audibly wrong.  This clears all the
-        /// transient state but PRESERVES `ActiveWaveSlot` (so the next
-        /// note-only pattern row knows which sample to play) and
-        /// `Volume` (so a track muted on a non-default volume row keeps
-        /// that volume after resume rather than snapping to 1.0).
-        /// </summary>
-        public void DiscardForResume()
-        {
-            HasNewNote   = false;
-            HasNewVolume = false;
-            HasNewWave   = false;
-            for (int s = 0; s < CMD_SLOTS; s++)
-            {
-                HasNewCmd[s] = false;
-                ActiveCmd[s] = 0; ActiveArg[s] = 0;
-            }
-
-            Active = false; InLoop = false;
-            PingPongDir = 1;
-            EffectSamplesAccum = 0;
-
-            VibratoActive = false;
-            VibratoPhase = 0; VibratoSpeed = 0; VibratoDepthCents = 0;
-            PortaActive  = false;
-            PortaTargetMidi = 0; PortaSpeedSemis = 0;
-
-            NoteDelaySamples = 0; NoteCutSamples = 0;
-            RetrigPeriodSamples = 0; RetrigCountdown = 0;
-            RetrigActive = false;
-
-            CurrentGain = 0f; TargetGain = 0f;
-            HasPendingTrigger = false;
-            PendingSnap = null;
-            PendingMidi = 0; PendingPos = 0;
-        }
     }
 
     /// <summary>

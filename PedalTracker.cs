@@ -120,21 +120,6 @@ namespace WDE.PedalTracker
         // detection the voices would just ring out indefinitely.
         bool _wasPlaying;
 
-        // ── Bypass-resume detection ──────────────────────────────────────────
-        // Once we set IMachine.IsMuted = true, ReBuzz with 'Process muted
-        // machines' = false skips Work() entirely while still calling Tick().
-        // That means setters keep firing as the pattern engine ticks past
-        // rows — accumulating stale pending state in voices — but no Render
-        // happens.  When we resume, we have to discard that stale state to
-        // avoid late-triggering notes from rows that are now in the past.
-        // The detection is: previous Work cycle observed IsMuted=true, this
-        // Work cycle sees IsMuted=false, AND no Work cycles happened during
-        // the muted period (so we know the bypass was actually engaged —
-        // distinct from the ProcessMutedMachines=true path where Work runs
-        // throughout and pending state never accumulates).
-        bool _prevIsMuted;
-        int  _muteCyclesObservedInWork;
-
         // ── Master mute fade state ───────────────────────────────────────────
         // Smooth fade between unmuted (1.0) and muted (0.0) over MuteInertia
         // milliseconds.  Default starts unmuted, no ramp in flight.
@@ -157,40 +142,6 @@ namespace WDE.PedalTracker
             var a = new float[MAX_VOICES];
             for (int i = 0; i < MAX_VOICES; i++) a[i] = 1f;
             return a;
-        }
-
-        // Setting IMachine.IsMuted from the audio thread fires PropertyChanged
-        // synchronously on the audio thread; WPF data bindings (the machine
-        // view's "darken + parenthesise name when muted" logic) silently fail
-        // to update when notified off the UI thread.  Marshalling the
-        // assignment fixes the visual.  The mute behaviour itself works
-        // either way — only the redraw needs a UI-thread call.
-        void SetMachineMutedUiSafe(bool muted)
-        {
-            try
-            {
-                var m = host?.Machine;
-                if (m == null || m.IsMuted == muted) return;
-
-                var app = System.Windows.Application.Current;
-                var dispatcher = app?.Dispatcher;
-                if (dispatcher == null || dispatcher.CheckAccess())
-                {
-                    // No app yet, or already on UI thread — set directly.
-                    m.IsMuted = muted;
-                }
-                else
-                {
-                    // Marshal to UI thread; BeginInvoke is non-blocking so
-                    // the audio thread doesn't stall.
-                    dispatcher.BeginInvoke(new System.Action(() =>
-                    {
-                        try { if (host?.Machine != null) host.Machine.IsMuted = muted; }
-                        catch { }
-                    }));
-                }
-            }
-            catch { }
         }
 
         // Push a value to one of our own global parameters via ReBuzz's
@@ -308,11 +259,13 @@ namespace WDE.PedalTracker
                 // to the target so we don't fade in/out from the previous
                 // state.  After audio has started, normal fade behaviour.
                 if (_workCalls == 0) _muteGain = _muteTarget;
-                // Unmute path: clear ReBuzz's zero-CPU bypass immediately
-                // so the next Work() runs and the fade-up can start.
-                // Mute path: leave IsMuted alone — Work() will set it to
-                // true once the fade-down completes (curMuteGain hits 0).
-                if (!value) SetMachineMutedUiSafe(false);
+                // We deliberately do NOT touch host.Machine.IsMuted here.
+                // Path 1 design (always render): the machine produces audio
+                // continuously, fading the output gain in/out via _muteGain.
+                // ReBuzz's per-machine zero-CPU bypass is never engaged from
+                // our side — that would freeze voice state during the muted
+                // period and break the smooth swap behaviour we need for
+                // peer-controlled alternating-mute workflows.
             }
         }
         bool _muteParam = false;
@@ -671,51 +624,6 @@ namespace WDE.PedalTracker
             // Sample rate may change at runtime if the user changes audio driver
             int sr = host?.MasterInfo?.SamplesPerSec ?? 0;
             if (sr > 0) _engineRate = sr;
-
-            // ── Master mute is parameter-authoritative ───────────────────────
-            // The MuteParam property is the source of truth.  Each Work cycle
-            // we re-assert IMachine.IsMuted to match: when fully muted (gain
-            // dropped to zero) we set IsMuted=true so ReBuzz can engage its
-            // zero-CPU bypass; otherwise IsMuted=false so Work() keeps being
-            // called.  This is idempotent — SetMachineMutedUiSafe short-
-            // circuits when already at the target state — so calling every
-            // Work has near-zero cost.  Clicking the UI mute button while
-            // the parameter says unmute will visibly toggle for one Work
-            // cycle (~5 ms) then snap back: the parameter wins.
-            // (Earlier versions tried bidirectional sync, which raced with
-            // the Dispatcher.BeginInvoke that updates IsMuted on the UI
-            // thread — peer-controlled mutes on multiple instances would
-            // sometimes flip the wrong direction.)
-            bool wantMuted = _muteParam && _muteGain <= 1e-4f;
-            SetMachineMutedUiSafe(wantMuted);
-
-            // ── Detect resume from zero-CPU bypass ───────────────────────────
-            // If ReBuzz bypassed our Work() during a muted period (which it
-            // does when Settings → Audio → 'Process muted machines' is off
-            // AND IMachine.IsMuted is true), our setters kept firing during
-            // that period — see ReBuzz's MachineWorkInstance.Tick at line 568,
-            // which is called regardless of mute state — so PendingNote /
-            // PendingWave / PendingCmd etc. accumulated stale data from rows
-            // that have now passed.  Any active voice's Pos is also frozen
-            // mid-sample, which would play out of phase with the song on
-            // resume.  Detect the resume by observing IsMuted true→false
-            // across Work calls AND zero Work cycles happened during the
-            // muted period; in that case discard the stale state so the
-            // tracker resumes silently and the next genuine pattern row
-            // triggers cleanly in phase with the song.
-            bool isMutedNow = host?.Machine?.IsMuted ?? false;
-            if (_prevIsMuted && !isMutedNow && _muteCyclesObservedInWork == 0)
-            {
-                for (int t = 0; t < MAX_VOICES; t++)
-                    _voices[t].DiscardForResume();
-                // Reset row-detection too: the resume row is unambiguously a
-                // new row, so the next genuine pattern setter fires through.
-                _prevSongPos = int.MinValue;
-            }
-            _prevIsMuted = isMutedNow;
-            _muteCyclesObservedInWork = isMutedNow
-                ? _muteCyclesObservedInWork + 1
-                : 0;
 
             // Detect a new pattern row.  Song.PlayPosition advances by 1 per
             // tick and snaps to LoopStart on song-loop wrap; any change in

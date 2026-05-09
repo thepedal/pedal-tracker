@@ -8,21 +8,26 @@ sample playback with per-track effect commands, supporting **all bit depths
 and sample rates** the ReBuzz wavetable can hold, with high-quality
 interpolation up to a 32-tap polyphase windowed sinc.
 
-> **Status: v1.6.3** — production build.  Fixes a bypass-resume bug where
-> peer-controlled toggling of master mute on multiple instances would
-> sometimes cause audio skipping or missed pattern rows when un-muting.
-> Root cause: ReBuzz's zero-CPU mute bypass (when 'Process muted machines'
-> is off) skips Work() but Tick() keeps firing, so per-row setters
-> accumulate stale pending state during the muted period.  Resume now
-> detects this and discards the stale state so the next genuine pattern
-> row triggers cleanly in phase.  All v1.6 features remain: 16 per-track
-> mute switches, master mute with configurable inertia, multi-output per
-> track, interpolation bypass when playback is at root pitch, Matilde
+> **Status: v1.7** — production build.  Master `Mute` parameter and
+> 16 per-track mute switches fade audio output via `Mute Inertia` while
+> the machine renders continuously — voice state stays alive across
+> mute toggles, so peer-controlled swap workflows (multiple trackers
+> playing identical patterns alternating mute) stay perfectly in
+> phase with the song.  Previous versions (v1.5–v1.6.4) drove
+> ReBuzz's per-machine zero-CPU bypass via `IMachine.IsMuted`; that
+> approach was rolled back because the bypass froze voice state
+> mid-render and caused beats to jar on swap.  The CPU saving was
+> not worth it for typical tracker usage, where v1.6.2's
+> interpolation bypass already keeps root-pitch voices nearly free.
+> The standard ReBuzz UI mute button on the machine still engages
+> the host bypass for hard-mute kill — distinct tool from the
+> parameter.  Other features: multi-output per track, Matilde
 > Tracker pattern import, two effect columns per track, verified
-> Matilde-compatible semantics, dropped-setter recovery via raw
-> `pvalues` polling, six interpolation modes, anti-click voice handling,
-> multisample-aware layer selection, transport-stop fade-out, and live
-> wavetable invalidation.
+> Matilde-compatible semantics for volume curve and `09xx` sample
+> offset, dropped-setter recovery via raw `pvalues` polling, six
+> interpolation modes, anti-click voice handling, multisample-aware
+> layer selection, transport-stop fade-out, and live wavetable
+> invalidation.
 
 ---
 
@@ -243,7 +248,46 @@ Restart ReBuzz to pick up the new generator.
 
 ## Roadmap
 
-### v1.6.3 — bypass-resume bug fix
+### v1.7 — always-render mute design
+
+Rolled back the zero-CPU bypass that v1.5–v1.6.4 used to drive
+`IMachine.IsMuted` from the master `Mute` parameter.  The bypass
+worked by setting `IsMuted = true` once the master mute fade
+reached zero, which engaged ReBuzz's host-side skip of `Work()`
+when 'Process muted machines' was off.  CPU savings were real
+but came with an unavoidable cost for peer-controlled swap
+workflows: during the bypass, `Tick()` keeps firing (delivering
+per-row setters) but `Work()` doesn't (no Render), so voice
+state freezes mid-render and the unmute resume couldn't smoothly
+pick up from where the live peer was playing.  Beats would jar
+on swap.
+
+v1.7 design: `MuteParam` and the 16 per-track mute switches now
+fade output gain via `_muteGain` (and per-track `_trackMuteGain[]`)
+in the publish loops while `Work()` runs continuously.  Voice
+state stays alive across mute toggles.  Swap workflows hear
+crossfades between continuously-rendered identical signals,
+matching what a downstream gain machine would produce.
+
+The `Mute Inertia` parameter still controls the fade time for
+both master and per-track mutes.  Pattern automation, peer
+control, and the UI parameter properties dialog all behave as
+before from the user's perspective; only the host-side bypass
+is no longer engaged.
+
+The standard ReBuzz UI mute button on the machine remains a
+hard-kill switch — it still engages the host's per-machine
+bypass at `MachineWorkInstance.cs:229` because that's what the
+button does in ReBuzz core.  Use the parameter for smooth
+fades, the UI button for instant silence.
+
+CPU impact: with v1.6.2's interpolation bypass keeping voices
+at root pitch nearly free, the always-render cost for typical
+drum-tracker usage is negligible.  For projects with many
+muted trackers (e.g. 16+ instances on standby), CPU usage will
+be marginally higher than v1.6.x.
+
+### v1.6.3 — bypass-resume bug fix (no longer relevant after v1.7)
 
 In v1.5/v1.6 the master mute used ReBuzz's per-machine `IsMuted` to
 engage zero-CPU bypass once the fade reached zero.  This works fine
