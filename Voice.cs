@@ -159,6 +159,11 @@ namespace WDE.PedalTracker
         const float FADE_STEP = 1f / 64f;     // ~1.5 ms at 44.1 kHz, ~0.7 ms at 96 kHz
         const float NEAR_ZERO = 1e-4f;
 
+        // Optional trace hook for debugging pitch-effect / deferred-trigger
+        // interactions.  Set by PedalTrackerMachine at construction time;
+        // null-safe so it's free when not enabled.
+        public static System.Action<string> Trace;
+
         public static void Render(Voice v, float[] outL, float[] outR, int n,
                                   Interp interp, double engineSampleRate, float masterGain)
         {
@@ -225,6 +230,7 @@ namespace WDE.PedalTracker
                 {
                     if (v.HasPendingTrigger && v.PendingSnap != null)
                     {
+                        Trace?.Invoke($"FIREdef midi {v.CurrentMidi:F2}->{v.PendingMidi:F2} (was active gain ramp ended)");
                         // Inline-fire the deferred trigger.
                         v.Snap          = v.PendingSnap;
                         v.LastNoteMidi  = v.PendingMidi;

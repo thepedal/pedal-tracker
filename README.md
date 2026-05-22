@@ -8,21 +8,21 @@ sample playback with per-track effect commands, supporting **all bit depths
 and sample rates** the ReBuzz wavetable can hold, with high-quality
 interpolation up to a 32-tap polyphase windowed sinc.
 
-> **Status: v1.7** — production build.  Master `Mute` parameter and
-> 16 per-track mute switches fade audio output via `Mute Inertia` while
-> the machine renders continuously — voice state stays alive across
-> mute toggles, so peer-controlled swap workflows (multiple trackers
-> playing identical patterns alternating mute) stay perfectly in
-> phase with the song.  Previous versions (v1.5–v1.6.4) drove
-> ReBuzz's per-machine zero-CPU bypass via `IMachine.IsMuted`; that
-> approach was rolled back because the bypass froze voice state
-> mid-render and caused beats to jar on swap.  The CPU saving was
-> not worth it for typical tracker usage, where v1.6.2's
-> interpolation bypass already keeps root-pitch voices nearly free.
-> The standard ReBuzz UI mute button on the machine still engages
-> the host bypass for hard-mute kill — distinct tool from the
-> parameter.  Other features: multi-output per track, Matilde
-> Tracker pattern import, two effect columns per track, verified
+> **Status: v1.7.3** — production build.  Compatible with ReBuzz 1827
+> (and earlier builds).  Fixes a regression where multi-out trackers
+> played only one track on ReBuzz 1827: the engine changed the private
+> type of its parameter `pvalues` field from a dictionary to an array,
+> which silently broke the reflection-based multi-track note recovery.
+> The recovery now detects the field shape at runtime and works on
+> both old and new builds.  Master `Mute` parameter and 16 per-track
+> mute switches fade audio output via `Mute Inertia` while the machine
+> renders continuously — voice state stays alive across mute toggles,
+> so peer-controlled swap workflows (multiple trackers playing
+> identical patterns alternating mute) stay perfectly in phase with
+> the song.  The standard ReBuzz UI mute button on the machine still
+> engages the host bypass for hard-mute kill — distinct tool from the
+> parameter.  Other features: multi-output per track, Matilde Tracker
+> pattern import, two effect columns per track, verified
 > Matilde-compatible semantics for volume curve and `09xx` sample
 > offset, dropped-setter recovery via raw `pvalues` polling, six
 > interpolation modes, anti-click voice handling, multisample-aware
@@ -247,6 +247,24 @@ Restart ReBuzz to pick up the new generator.
 ---
 
 ## Roadmap
+
+### v1.7.3 — ReBuzz 1827 compatibility fix
+
+ReBuzz 1827 changed the private type of `ParameterCore.pvalues` from
+`ConcurrentDictionary<int,int>` to `int[256]`.  Pedal Tracker reads
+this field by reflection to recover multi-track notes (ReBuzz delivers
+only one `SetNote` per parameter per tick, so simultaneous notes on
+several tracks need recovering from the raw pvalues).  The old code
+used an `as ConcurrentDictionary<int,int>` cast that silently returned
+null on the new array type, disabling the recovery — so multi-out
+trackers played only the last track that wrote the Note parameter.
+
+The reflection now detects the backing field shape at runtime
+(`int[]`, `ConcurrentDictionary`, or any `IDictionary`) and builds an
+appropriate reader, so the same DLL works on ReBuzz 1827 and earlier
+builds.  The new sub-tick timing and AudioBufferFillThread settings
+in 1827 were investigated and ruled out as causes; they change audio
+block sizing but not note delivery.
 
 ### v1.7 — always-render mute design
 

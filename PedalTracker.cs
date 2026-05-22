@@ -94,13 +94,18 @@ namespace WDE.PedalTracker
         IParameter _ownArg0Param;
         IParameter _ownCmd1Param;
         IParameter _ownArg1Param;
-        ConcurrentDictionary<int, int> _ownNotePValues;
-        ConcurrentDictionary<int, int> _ownWavePValues;
-        ConcurrentDictionary<int, int> _ownVolumePValues;
-        ConcurrentDictionary<int, int> _ownCmd0PValues;
-        ConcurrentDictionary<int, int> _ownArg0PValues;
-        ConcurrentDictionary<int, int> _ownCmd1PValues;
-        ConcurrentDictionary<int, int> _ownArg1PValues;
+        // pvalue readers: track -> raw pvalue (NoValue if unavailable).
+        // The backing field changed type between ReBuzz builds — it was a
+        // ConcurrentDictionary<int,int> up to ~1818 and is an int[256] in
+        // 1827.  GetPValuesField returns a reader that closes over whichever
+        // form is present, so the same DLL works on both.
+        System.Func<int, int> _ownNotePValues;
+        System.Func<int, int> _ownWavePValues;
+        System.Func<int, int> _ownVolumePValues;
+        System.Func<int, int> _ownCmd0PValues;
+        System.Func<int, int> _ownArg0PValues;
+        System.Func<int, int> _ownCmd1PValues;
+        System.Func<int, int> _ownArg1PValues;
 
         // ── Per-row gating ───────────────────────────────────────────────────
         // The previous implementation watched MasterInfo.PosInTick wrapping
@@ -177,6 +182,27 @@ namespace WDE.PedalTracker
         string _lastSnapshotResult = "(none yet)";
         string _lastTriggerResult  = "(none yet)";
 
+        // ── Pitch-effect trace ring (for 01/02 debug only) ──────────────────
+        // Lock-free single-writer-per-event-source ring buffer.  Writers are
+        // on the audio thread (RunPerTickEffects / Voice.Render / TriggerNote);
+        // ShowDiagnostics is the only reader and runs on UI thread.  Memory
+        // ordering is loose — strings can race during dump — but the ring
+        // never throws, never allocates per write (strings ARE allocated
+        // but that's the trade-off for keeping the call sites simple), and
+        // gives us a recent-history view of what happened in any voice's
+        // pitch state.  Set _pitchTraceEnabled = true (e.g. via menu) to
+        // start collecting.
+        const int PITCH_TRACE_LEN = 256;
+        readonly string[] _pitchTrace = new string[PITCH_TRACE_LEN];
+        long _pitchTraceHead;             // monotonic; modulo PITCH_TRACE_LEN gives index
+        volatile bool _pitchTraceEnabled;
+        void PitchTrace(string s)
+        {
+            if (!_pitchTraceEnabled) return;
+            long h = System.Threading.Interlocked.Increment(ref _pitchTraceHead) - 1;
+            _pitchTrace[(int)(h % PITCH_TRACE_LEN)] = s;
+        }
+
         // ── Audio scratch buffers (allocated once) ──────────────────────────
         // One stereo pair per track for multi-out rendering.  Each voice
         // renders into its own scratch pair; the publishing step then sums
@@ -211,6 +237,12 @@ namespace WDE.PedalTracker
             // construction during the very first Work() call.
             Interpolation.EnsureSinc16();
             Interpolation.EnsureSinc32();
+
+            // Wire the pitch-trace hook so VoiceRender's deferred-trigger
+            // fire can log into our ring buffer.  Static hook is the
+            // simplest cross-class signal; null-safe and free when
+            // _pitchTraceEnabled is false.
+            VoiceRender.Trace = PitchTrace;
         }
 
         // ── Finalizer ────────────────────────────────────────────────────────
@@ -1057,6 +1089,7 @@ namespace WDE.PedalTracker
                 _lastTriggerResult = string.Format(
                     "OK (deferred): note {0:X2} (MIDI {1}) wave {2} '{3}'",
                     buzzNote, midi, slot, snap.Name);
+                PitchTrace($"TRIGdef t={Array.IndexOf(_voices, v)} pendMidi={midi} (existing midi={v.CurrentMidi:F2})");
                 return;
             }
 
@@ -1074,6 +1107,7 @@ namespace WDE.PedalTracker
             v.TargetGain    = 1f;
             v.HasPendingTrigger = false;
             v.PendingSnap   = null;
+            PitchTrace($"TRIGimm t={Array.IndexOf(_voices, v)} midi={midi} inc={newIncrement:F4}");
 
             // Reset any in-flight portamento on a fresh trigger (sliding to a
             // new note when one was already in progress is uncommon enough
@@ -1272,11 +1306,23 @@ namespace WDE.PedalTracker
             switch (cmd)
             {
                 case 0x01:   // pitch slide up (continuous)
-                    if (arg > 0) { v.CurrentMidi += arg / 16.0; pitchChanged = true; }
+                    if (arg > 0)
+                    {
+                        double before = v.CurrentMidi;
+                        v.CurrentMidi += arg / 16.0;
+                        pitchChanged = true;
+                        PitchTrace($"01 t={Array.IndexOf(_voices, v)} arg={arg:X2} midi {before:F2}->{v.CurrentMidi:F2} active={v.Active} defer={v.HasPendingTrigger}");
+                    }
                     break;
 
                 case 0x02:   // pitch slide down (continuous)
-                    if (arg > 0) { v.CurrentMidi -= arg / 16.0; pitchChanged = true; }
+                    if (arg > 0)
+                    {
+                        double before = v.CurrentMidi;
+                        v.CurrentMidi -= arg / 16.0;
+                        pitchChanged = true;
+                        PitchTrace($"02 t={Array.IndexOf(_voices, v)} arg={arg:X2} midi {before:F2}->{v.CurrentMidi:F2} active={v.Active} defer={v.HasPendingTrigger}");
+                    }
                     break;
 
                 case 0x03:   // tone portamento — only advance once per row
@@ -1586,8 +1632,7 @@ namespace WDE.PedalTracker
                 // is a no-op — only the *other* tracks may need recovery).
                 int pv;
                 if (t != firedTrack && _ownNotePValues != null &&
-                    _ownNotePValues.TryGetValue(t, out pv) &&
-                    pv != _ownNoteParam.NoValue && pv != 0)
+                    (pv = _ownNotePValues(t)) != _ownNoteParam.NoValue && pv != 0)
                 {
                     v.PendingNote = (byte)pv;
                     v.HasNewNote  = true;
@@ -1595,8 +1640,7 @@ namespace WDE.PedalTracker
 
                 // Wave
                 if (_ownWavePValues != null &&
-                    _ownWavePValues.TryGetValue(t, out pv) &&
-                    pv != _ownWaveParam.NoValue && pv != 0 && !v.HasNewWave)
+                    (pv = _ownWavePValues(t)) != _ownWaveParam.NoValue && pv != 0 && !v.HasNewWave)
                 {
                     v.PendingWave = (byte)pv;
                     v.HasNewWave  = true;
@@ -1605,36 +1649,35 @@ namespace WDE.PedalTracker
 
                 // Volume
                 if (_ownVolumePValues != null &&
-                    _ownVolumePValues.TryGetValue(t, out pv) &&
-                    pv != _ownVolumeParam.NoValue && pv != 0xFF && !v.HasNewVolume)
+                    (pv = _ownVolumePValues(t)) != _ownVolumeParam.NoValue && pv != 0xFF && !v.HasNewVolume)
                 {
                     v.PendingVolume = (byte)pv;
                     v.HasNewVolume  = true;
                 }
 
                 // Cmd / Arg slot 0
-                if (_ownCmd0PValues != null && _ownCmd0PValues.TryGetValue(t, out pv) &&
-                    pv != _ownCmd0Param.NoValue && pv != 0xFF && !v.HasNewCmd[0])
+                if (_ownCmd0PValues != null &&
+                    (pv = _ownCmd0PValues(t)) != _ownCmd0Param.NoValue && pv != 0xFF && !v.HasNewCmd[0])
                 {
                     v.PendingCmd[0] = (byte)pv;
                     v.HasNewCmd[0]  = true;
                 }
-                if (_ownArg0PValues != null && _ownArg0PValues.TryGetValue(t, out pv) &&
-                    pv != _ownArg0Param.NoValue && pv != 0xFF)
+                if (_ownArg0PValues != null &&
+                    (pv = _ownArg0PValues(t)) != _ownArg0Param.NoValue && pv != 0xFF)
                 {
                     v.PendingArg[0] = (byte)pv;
                     v.HasNewCmd[0]  = true;     // arg implies a cmd row
                 }
 
                 // Cmd / Arg slot 1
-                if (_ownCmd1PValues != null && _ownCmd1PValues.TryGetValue(t, out pv) &&
-                    pv != _ownCmd1Param.NoValue && pv != 0xFF && !v.HasNewCmd[1])
+                if (_ownCmd1PValues != null &&
+                    (pv = _ownCmd1PValues(t)) != _ownCmd1Param.NoValue && pv != 0xFF && !v.HasNewCmd[1])
                 {
                     v.PendingCmd[1] = (byte)pv;
                     v.HasNewCmd[1]  = true;
                 }
-                if (_ownArg1PValues != null && _ownArg1PValues.TryGetValue(t, out pv) &&
-                    pv != _ownArg1Param.NoValue && pv != 0xFF)
+                if (_ownArg1PValues != null &&
+                    (pv = _ownArg1PValues(t)) != _ownArg1Param.NoValue && pv != 0xFF)
                 {
                     v.PendingArg[1] = (byte)pv;
                     v.HasNewCmd[1]  = true;
@@ -1679,14 +1722,47 @@ namespace WDE.PedalTracker
             return null;
         }
 
-        static ConcurrentDictionary<int, int> GetPValuesField(IParameter p)
+        // Build a reader (track -> raw pvalue) for a parameter's private
+        // `pvalues` field, tolerating either backing representation:
+        //   • int[]                         (ReBuzz 1827+)
+        //   • ConcurrentDictionary<int,int> (ReBuzz up to ~1818)
+        // Returns null if the field can't be found at all.  The reader
+        // returns the parameter's NoValue for out-of-range / absent tracks
+        // so callers can treat "no data" uniformly.
+        static System.Func<int, int> GetPValuesField(IParameter p)
         {
             if (p == null) return null;
             try
             {
                 var fi = p.GetType().GetField("pvalues",
                     BindingFlags.NonPublic | BindingFlags.Instance);
-                return fi?.GetValue(p) as ConcurrentDictionary<int, int>;
+                if (fi == null) return null;
+                object raw = fi.GetValue(p);
+                if (raw == null) return null;
+
+                int noValue = p.NoValue;
+
+                if (raw is int[] arr)
+                {
+                    return track =>
+                        ((uint)track < (uint)arr.Length) ? arr[track] : noValue;
+                }
+
+                if (raw is ConcurrentDictionary<int, int> dict)
+                {
+                    return track =>
+                        dict.TryGetValue(track, out int v) ? v : noValue;
+                }
+
+                // Some other dictionary shape — try the generic IDictionary
+                // path as a last resort (covers Dictionary<int,int> too).
+                if (raw is System.Collections.IDictionary idict)
+                {
+                    return track =>
+                        idict.Contains(track) ? (int)idict[track] : noValue;
+                }
+
+                return null;
             }
             catch { return null; }
         }
@@ -1702,6 +1778,11 @@ namespace WDE.PedalTracker
 
                 items.Add(new MenuEntry(0, "Diagnostics...",         ShowDiagnostics));
                 items.Add(new MenuEntry(1, "Inspect wavetable API",  ShowApiInspection));
+                items.Add(new MenuEntry(2,
+                    _pitchTraceEnabled
+                        ? "Pitch trace: ON (click to disable + dump)"
+                        : "Pitch trace: OFF (click to enable)",
+                    TogglePitchTrace));
                 items.Add(new MenuEntry(2, "Test trigger voice 0",   TestTrigger));
                 items.Add(new MenuEntry(3, "Force snapshot wave 1",  () => ForceSnapshot(1)));
                 items.Add(new MenuEntry(4, "Reset all voices",
@@ -1812,6 +1893,45 @@ namespace WDE.PedalTracker
                 if (b != null)
                     foreach (var line in text.Split('\n'))
                         b.DCWriteLine(line.TrimEnd('\r'));
+            }
+            catch { }
+        }
+
+        // Toggle the 01/02 pitch-effect trace.  When enabled, every
+        // ApplyEffectSlot 01/02, every TriggerNote (immediate + deferred),
+        // and every deferred-trigger fire writes a line to a ring buffer.
+        // When disabled (after collecting), the ring is dumped to the
+        // debug console so the user can see the exact sequence that
+        // produced their test note's pitch.
+        void TogglePitchTrace()
+        {
+            if (!_pitchTraceEnabled)
+            {
+                // Enable: clear ring and start recording.
+                for (int i = 0; i < PITCH_TRACE_LEN; i++) _pitchTrace[i] = null;
+                _pitchTraceHead = 0;
+                _pitchTraceEnabled = true;
+                try { Buzz?.DCWriteLine("[PedalTracker] pitch trace ON — play test pattern then click menu again to dump"); }
+                catch { }
+                return;
+            }
+
+            // Disable: dump.
+            _pitchTraceEnabled = false;
+            try
+            {
+                Buzz?.DCWriteLine("[PedalTracker] pitch trace OFF — dumping:");
+                long head = System.Threading.Interlocked.Read(ref _pitchTraceHead);
+                long start = System.Math.Max(0, head - PITCH_TRACE_LEN);
+                int count = 0;
+                for (long i = start; i < head; i++)
+                {
+                    var s = _pitchTrace[(int)(i % PITCH_TRACE_LEN)];
+                    if (s == null) continue;
+                    Buzz?.DCWriteLine($"  [{i,6}] {s}");
+                    count++;
+                }
+                Buzz?.DCWriteLine($"[PedalTracker] {count} trace lines ({head} total events; ring holds last {PITCH_TRACE_LEN})");
             }
             catch { }
         }
