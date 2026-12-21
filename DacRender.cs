@@ -84,7 +84,7 @@ namespace WDE.PedalTracker
         const float NEAR_ZERO = 1e-4f;
 
         public static void Render(Voice v, float[] outL, float[] outR, int n,
-                                  Interp interp, in DacBlock p)
+                                  Interp interp, in DacBlock p, int offset = 0)
         {
             if (!v.Active || v.Snap == null || v.Increment <= 0) return;
 
@@ -93,7 +93,7 @@ namespace WDE.PedalTracker
             if (v.DacFallback || v.Snap.Device == null)
             {
                 v.DacFallback = true;
-                VoiceRender.Render(v, outL, outR, n, interp, p.EngineRate, 1f);
+                VoiceRender.Render(v, outL, outR, n, interp, p.EngineRate, 1f, offset);
                 return;
             }
 
@@ -101,13 +101,13 @@ namespace WDE.PedalTracker
             while (done < n && v.Active && !v.DacFallback)
             {
                 int m = Math.Min(n - done, DacState.CHUNK);
-                done += RenderChunk(v, outL, outR, done, m, interp, in p);
+                done += RenderChunk(v, outL, outR, offset + done, m, interp, in p);
             }
 
             // A deferred trigger fired on a layer with no device image: play
             // the note clean from that very sample.
             if (v.DacFallback && v.Active && done < n)
-                VoiceRender.Render(v, outL, outR, n - done, interp, p.EngineRate, 1f, done);
+                VoiceRender.Render(v, outL, outR, n - done, interp, p.EngineRate, 1f, offset + done);
         }
 
         // Returns the samples rendered: fewer than m only if the voice stopped
@@ -149,7 +149,7 @@ namespace WDE.PedalTracker
             double pos = v.Pos + padHead;
             double inc = v.Increment;
             int    dir = v.PingPongDir;
-            float  amp = v.Volume * snap.Volume;
+            float  amp = v.Volume * v.WaveGain(snap);
             float  curGain = v.CurrentGain;
             float  tgtGain = v.TargetGain;
 
@@ -190,7 +190,7 @@ namespace WDE.PedalTracker
                         v.Pos           = v.PendingPos;
                         v.PingPongDir   = 1;
                         v.InLoop        = false;
-                        v.Increment     = VoiceRender.IncrementFor(v.PendingMidi, v.PendingSnap, engine);
+                        v.Increment     = v.TakePendingInc(engine);
                         v.BaseIncrement = v.Increment;
                         v.HasPendingTrigger = false;
                         v.PendingSnap       = null;
@@ -208,7 +208,7 @@ namespace WDE.PedalTracker
                         pos       = v.Pos + padHead;
                         inc       = v.Increment;
                         dir       = 1;
-                        amp       = QuantiseVolume(v.Volume * snap.Volume, in p);
+                        amp       = QuantiseVolume(v.Volume * v.WaveGain(snap), in p);
 
                         dev = snap.Device;
                         if (dev == null)

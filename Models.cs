@@ -65,13 +65,17 @@ namespace WDE.PedalTracker
         public int SnapRate(int requested)
         {
             if (requested <= 0) return DefaultRate;
+            if (Amiga && requested == RATE_AS_WAVE) return RATE_AS_WAVE;
             if (Rates == null) return Math.Clamp(requested, RateMin, RateMax);
             int best = Rates[0];
             foreach (int r in Rates) if (Math.Abs(r - requested) < Math.Abs(best - requested)) best = r;
             return best;
         }
 
-        public string RateText(int rate) => rate >= 10000
+        /// <summary>Rate value for the Amigas: every sample keeps its own rate.</summary>
+        public const int RATE_AS_WAVE = 1;
+
+        public string RateText(int rate) => rate == RATE_AS_WAVE ? "as the wave" : rate >= 10000
             ? (rate / 1000.0).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + " kHz"
             : rate.ToString(System.Globalization.CultureInfo.InvariantCulture) + " Hz";
     }
@@ -420,6 +424,8 @@ namespace WDE.PedalTracker
         {
             int rate = m.SnapRate(rateParam);
             int quant = m.AtariYm ? (variant == 1 ? 5 : 6) : m.Quant;
+            bool asWave = m.Amiga && rate == SamplerModel.RATE_AS_WAVE;
+            if (asWave) rate = m.Rates[0];
             return new AdcSettings(
                 SampleRate: rate,
                 Bits:       m.Bits,
@@ -432,7 +438,8 @@ namespace WDE.PedalTracker
                 Mu:         m.Mu,
                 FilterRatio: m.AdcRatio,
                 FilterPoles: m.AdcPoles,
-                SoftClip:   m.SoftClip);
+                SoftClip:   m.SoftClip,
+                AsWave:     asWave);
         }
 
         public static int OutputClock(SamplerModel m, int rate, int variant)

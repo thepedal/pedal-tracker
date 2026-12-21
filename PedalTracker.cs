@@ -59,9 +59,9 @@ namespace WDE.PedalTracker
         MaxTracks   = MAX_VOICES,
         InputCount  = 0,
         OutputCount = MAX_VOICES + 1)]      // master + one per track
-    public class PedalTrackerMachine : IBuzzMachine, INotifyPropertyChanged, IDisposable
+    public partial class PedalTrackerMachine : IBuzzMachine, INotifyPropertyChanged, IDisposable
     {
-        internal const string Version = "1.8.2";
+        internal const string Version = "2.0.0";
 
         // ── Constants ────────────────────────────────────────────────────────
         public const int MAX_VOICES = 16;        // matches Matilde's track limit
@@ -686,6 +686,47 @@ namespace WDE.PedalTracker
         public bool StereoParam { get => _stereo; set { _stereo = value; AdcChanged(); } }
         bool _stereo = false;
 
+        // =====================================================================
+        // Tracker modes (appended in v2.0; see TrackerModes.cs)
+        // =====================================================================
+        [ParameterDecl(
+            Name              = "Mode",
+            Description       = "Tracker mode: effect commands, volume scale and timing",
+            ValueDescriptions = new[] { "Matilde", "ProTracker", "OctaMED" },
+            DefValue          = 0)]
+        public int ModeParam
+        {
+            get => _mode;
+            set { value = Math.Clamp(value, 0, 2); if (_mode == value) return; _mode = value; _modeDirty = true; }
+        }
+        volatile int _mode = MODE_MATILDE;
+
+        [ParameterDecl(
+            Name        = "Speed",
+            Description = "Ticks per row in ProTracker and OctaMED modes",
+            MinValue    = 1,
+            MaxValue    = 32,
+            DefValue    = 6)]
+        public int SpeedParam { get => _speed; set { _speed = value; _speedDirty = true; } }
+        int _speed = 6;
+
+        [ParameterDecl(
+            Name              = "MED Options",
+            Description       = "OctaMED mode: how 0C volumes are read, and whether slides run on the first tick",
+            ValueDescriptions = new[] { "Decimal vol, slide all ticks", "Hex vol, slide all ticks",
+                                        "Decimal vol, skip first tick", "Hex vol, skip first tick" },
+            DefValue          = 0)]
+        public int MedOptionsParam { get; set; } = 0;
+        bool MedDecimal   => (MedOptionsParam & 1) == 0;
+        bool MedSkipFirst => (MedOptionsParam & 2) != 0;
+
+        [ParameterDecl(
+            Name              = "Retrigger",
+            Description       = "ProTracker and OctaMED modes: fade the old note out briefly, or cut straight to the new one",
+            ValueDescriptions = new[] { "Soft", "Instant" },
+            DefValue          = 0)]
+        public int RetriggerParam { get; set; } = 0;
+
         internal SamplerModel CurrentModel => Models.Get(_model);
         internal bool IsCustom => _model == Models.CUSTOM;
 
@@ -1039,7 +1080,7 @@ namespace WDE.PedalTracker
             {
                 case "Cmd":
                 case "Cmd2":
-                    return DescribeCmd(value);
+                    return _mode == MODE_MATILDE ? DescribeCmd(value) : DescribeModeCmd(value);
 
                 case "Arg":
                 case "Arg2":
@@ -1065,6 +1106,7 @@ namespace WDE.PedalTracker
                     // Track volume — 0x80 = unity, 0x00 = silent.
                     // Matilde-compatible logarithmic scale: amplitude = (v/128)².
                     if (value == 0xFF) return "(no change)";
+                    if (_mode != MODE_MATILDE) return string.Format("{0:X2}  ({1} of 64)", value, Math.Min(value, 64));
                     if (value == 0x00) return "00  (silent)";
                     if (value == 0x80) return "80  (unity, 0.0 dB)";
                     double db = 40.0 * System.Math.Log10(value / 128.0);
@@ -1200,7 +1242,21 @@ namespace WDE.PedalTracker
             // also clear stale Active effect state for slots that didn't get
             // a fresh setter call this row.
             RefreshImagesOffline();
-            ApplyPendingParameters(newRow);
+            bool matilde = _mode == MODE_MATILDE;
+            if (matilde)
+            {
+                if (_modeDirty) { _modeDirty = false; StopAllVoices(); ModeReset(); }
+                ApplyPendingParameters(newRow);
+            }
+            else
+            {
+                // The first row after Play counts as a new row even if the
+                // position has not moved.
+                bool play = false;
+                try { play = Buzz?.Playing ?? false; } catch { }
+                if (play && !_wasPlaying) { newRow = true; _speedDirty = true; }
+                ModeRow(newRow);
+            }
 
             // Detect transitions of the master Play / Stop control.  When
             // ReBuzz stops the transport we fade out every active voice; the
@@ -1211,14 +1267,14 @@ namespace WDE.PedalTracker
 
             // Pattern-tick edge → run continuous effect-command processors
             // exactly once per row (slides, volume slide, etc).
-            if (newRow) RunPerTickEffects();
+            if (newRow && matilde) RunPerTickEffects();
             _prevSongPos = songPos;
 
             // ── 0E sub-tick scheduling ────────────────────────────────────────
             // Every Work() we decrement each voice's per-sample countdowns and
             // fire the corresponding event when one hits zero.  Sample-accurate
             // even when the audio buffer crosses a tick boundary mid-block.
-            ProcessSubTickSchedules(n);
+            if (matilde) ProcessSubTickSchedules(n);
 
             // ── Per-track render ─────────────────────────────────────────────
             // Each voice renders into its own dedicated stereo scratch pair.
@@ -1254,6 +1310,9 @@ namespace WDE.PedalTracker
             }
 
             bool anyActive = false;
+            if (!matilde) anyActive = ModeRender(tL, tR, n, interp);
+            else
+            {
             bool emulate = _emulation;
             // Voices still fading out of the DAC path need its settings too.
             bool needDac = emulate;
@@ -1268,6 +1327,7 @@ namespace WDE.PedalTracker
                 // Render with master=1.0; we apply MasterParam later to
                 // out 0 only.  Track-level Volume column already in v.Volume.
                 RenderVoice(t, v, tL[t], tR[t], n, interp, emulate, in dac);
+            }
             }
 
             // ── Master mute fade trajectory for this block ───────────────────
@@ -1387,7 +1447,7 @@ namespace WDE.PedalTracker
         readonly float[] _xfL = new float[SCRATCH_LEN];
         readonly float[] _xfR = new float[SCRATCH_LEN];
 
-        void RenderVoice(int t, Voice v, float[] L, float[] R, int n, Interp interp, bool emulate, in DacBlock dac)
+        void RenderVoice(int t, Voice v, float[] L, float[] R, int n, Interp interp, bool emulate, in DacBlock dac, int at = 0)
         {
             // The DAC path met a layer with no image, at a retrigger (gain is
             // zero there): carry on clean, no crossfade needed.
@@ -1401,22 +1461,22 @@ namespace WDE.PedalTracker
                 v.XfLen  = v.XfLeft = System.Math.Max(64, (int)(XFADE_SECONDS * _engineRate));
             }
 
-            RenderPath(t, v, L, R, n, interp, in dac);
+            RenderPath(t, v, L, R, n, interp, in dac, at);
             if (v.XfLeft <= 0) return;
 
             float[] sL = _xfL, sR = _xfR;
-            if (n > SCRATCH_LEN) { sL = new float[n]; sR = new float[n]; }     // never in practice
-            else { Array.Clear(sL, 0, n); Array.Clear(sR, 0, n); }
+            if (at + n > SCRATCH_LEN) { sL = new float[at + n]; sR = new float[at + n]; }     // never in practice
+            else { Array.Clear(sL, at, n); Array.Clear(sR, at, n); }
             var s = _shadow[t];
-            if (s.Active) RenderPath(t, s, sL, sR, n, interp, in dac);
+            if (s.Active) RenderPath(t, s, sL, sR, n, interp, in dac, at);
 
             float inv = 1f / v.XfLen;
             for (int i = 0; i < n; i++)
             {
                 float old = (v.XfLeft - i) * inv;
                 if (old <= 0f) break;                       // the rest is all new path
-                L[i] += (sL[i] - L[i]) * old;
-                R[i] += (sR[i] - R[i]) * old;
+                L[at + i] += (sL[at + i] - L[at + i]) * old;
+                R[at + i] += (sR[at + i] - R[at + i]) * old;
             }
             v.XfLeft -= n;
             if (v.XfLeft <= 0) { v.XfLeft = 0; s.Active = false; s.Snap = null; s.PendingSnap = null; }
@@ -1431,18 +1491,18 @@ namespace WDE.PedalTracker
         internal bool PerTrack => Models.HasPerTrack(_model, _variant,
             _model == Models.AMIGA500 || _model == Models.AMIGA1200 ? Tracks : 0);
 
-        void RenderPath(int t, Voice v, float[] L, float[] R, int n, Interp interp, in DacBlock dac)
+        void RenderPath(int t, Voice v, float[] L, float[] R, int n, Interp interp, in DacBlock dac, int at)
         {
             if (!v.OnDac)
-                VoiceRender.Render(v, L, R, n, interp, _engineRate, 1f);
+                VoiceRender.Render(v, L, R, n, interp, _engineRate, 1f, at);
             else if (PerTrack)
             {
                 var tb = dac;
                 Models.ApplyTrack(ref tb, _model, _variant, t, ToneParam, ResoParam);
-                DacRender.Render(v, L, R, n, interp, in tb);
+                DacRender.Render(v, L, R, n, interp, in tb, at);
             }
             else
-                DacRender.Render(v, L, R, n, interp, in dac);
+                DacRender.Render(v, L, R, n, interp, in dac, at);
         }
 
         // Advance a fade gain toward its target by one Work block's worth.
@@ -2412,6 +2472,16 @@ namespace WDE.PedalTracker
                 var items = new List<IMenuItem>();
 
                 items.Add(new MenuEntry(200, "About...", ShowAbout));
+                for (int i = 0; i < ModeNames.Length; i++)
+                {
+                    int captured = i;
+                    items.Add(new MenuEntry(210 + i, "Mode: " + ModeNames[i],
+                        () => WritebackParameter("Mode", captured))
+                    {
+                        IsCheckable = true,
+                        IsChecked   = _mode == captured,
+                    });
+                }
                 items.Add(new MenuEntry(202, "Sampler Emulation (" + CurrentModel.Name + ")",
                     () => WritebackParameter("Emulation", _emulation ? 0 : 1))
                 {
@@ -2530,6 +2600,7 @@ namespace WDE.PedalTracker
             var sb = new System.Text.StringBuilder();
             sb.AppendLine($"=== Pedal Tracker v{Version} diagnostics ===");
             sb.AppendFormat("Engine sample rate     : {0} Hz\n", (int)_engineRate);
+            sb.AppendFormat("Mode                   : {0}, speed {1}\n", ModeNames[_mode], _mode == MODE_MATILDE ? "-" : _speedNow.ToString());
             sb.AppendFormat("Emulation              : {0}\n", _emulation ? "on" : "off (clean)");
             sb.AppendFormat("ADC settings           : {0}\n", _adc);
             sb.AppendFormat("ADC rebuilds pending   : {0}\n", AdcPending);

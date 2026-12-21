@@ -1,0 +1,493 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 thepedal
+//
+// Pedal Tracker - ProTracker and OctaMED modes (v2.0).
+//
+// In Matilde mode (the default) effects run once per row, in PedalTracker.cs.
+// In the modes here each row is split into Speed ticks, as the old trackers
+// did, and effects run on every tick:
+//
+//   Work()  ->  ModeRow()     row data: wave, volume, commands, note, tick 0
+//           ->  ModeRender()  splits the block at tick boundaries, runs each
+//                             tick, and renders the pieces in between, so
+//                             ticks are sample-accurate
+//
+// Pitch is an Amiga period: the PAL colour clock divided by the sample's
+// playback rate.  Slides, vibrato and portamento move it in period units, so
+// they bend by the same amounts as on the Amiga.  A sample faster than the
+// Amiga could play (period under 113) is treated as if it were octaves lower,
+// which keeps its tuning exact and its slides usable.
+//
+// Volume is 0-64 and linear.  A wave number sets it from the wave's own volume;
+// the Volume column and the volume commands then replace it.
+//
+// The behaviour of the OctaMED commands was checked against the OctaMED player
+// by Teijo Kinnunen; no code from it is used.  Commands that steer the whole
+// song (tempo, jumps, breaks, loops) do nothing here: that is ReBuzz's
+// sequencer's job.
+
+using System;
+using BuzzGUI.Interfaces;
+
+namespace WDE.PedalTracker
+{
+    public partial class PedalTrackerMachine
+    {
+        internal const int MODE_MATILDE = 0, MODE_PT = 1, MODE_MED = 2;
+        internal static readonly string[] ModeNames = { "Matilde", "ProTracker", "OctaMED" };
+        const double PAL = 3546895.0;
+
+        // ── Row and tick clock ───────────────────────────────────────────────
+        int _rowPos;                // samples since the row started
+        int _tick;                  // current tick, 0 .. speed-1
+        int _rowLen = 6000;         // samples per row
+        int _speedNow = 6;          // ticks per row: Speed, or the last speed command
+        volatile bool _speedDirty = true, _modeDirty;
+
+        int TickStart(int k) => (int)((long)_rowLen * k / _speedNow);
+
+        void ModeReset()
+        {
+            _speedDirty = true;
+            foreach (var v in _voices) { v.Trk.Reset(); v.PendingInc = 0; v.OwnVolume = _mode != MODE_MATILDE; }
+        }
+
+        // ── Row data ─────────────────────────────────────────────────────────
+        void ModeRow(bool newRow)
+        {
+            if (_modeDirty) { _modeDirty = false; StopAllVoices(); ModeReset(); }
+            if (_speedDirty) { _speedDirty = false; _speedNow = Math.Clamp(SpeedParam, 1, 32); }
+            if (newRow)
+            {
+                _rowPos = 0;
+                _tick = 0;
+                int spt = host?.MasterInfo?.SamplesPerTick ?? 0;
+                if (spt > 0) _rowLen = spt;
+            }
+
+            for (int t = 0; t < MAX_VOICES; t++)
+            {
+                var v = _voices[t];
+                bool any = v.HasNewNote || v.HasNewWave || v.HasNewVolume || v.HasNewCmd[0] || v.HasNewCmd[1];
+                if (!any && !newRow) continue;
+                for (int s = 0; s < Voice.CMD_SLOTS; s++)
+                {
+                    if (v.HasNewCmd[s])
+                    {
+                        v.HasNewCmd[s] = false;
+                        v.ActiveCmd[s] = v.PendingCmd[s]; v.ActiveArg[s] = v.PendingArg[s];
+                        v.PendingCmd[s] = 0; v.PendingArg[s] = 0;      // an empty Cmd beside an Arg is command 00
+                    }
+                    else if (newRow) { v.ActiveCmd[s] = 0; v.ActiveArg[s] = 0; }
+                }
+                RowStart(v);
+                RunTick(v, _tick);
+            }
+        }
+
+        void RowStart(Voice v)
+        {
+            var k = v.Trk;
+            bool med = _mode == MODE_MED;
+            int note = v.HasNewNote ? v.PendingNote : 0;
+            v.HasNewNote = false;
+
+            if (v.HasNewWave)
+            {
+                v.HasNewWave = false;
+                v.ActiveWaveSlot = v.PendingWave;
+                var layers = EnsureWaveSnapshots(v.PendingWave);
+                float wv = layers != null && layers.Length > 0 ? layers[0].Volume : 1f;
+                k.Vol = Math.Clamp((int)Math.Round(wv * 64.0), 0, 64);
+                k.Fine = 0;
+                k.Offset = med ? 0 : k.Offset;
+                k.InitHold = k.InitDecay = 0;
+                if (med && note == 0 && k.HoldLeft >= 0) k.HoldLeft += _speedNow;   // a wave alone keeps a held note going
+            }
+            if (v.HasNewVolume)
+            {
+                v.HasNewVolume = false;
+                k.Vol = Math.Min(64, (int)v.PendingVolume);
+            }
+
+            k.DelayTick = -1; k.RetrigTicks = 0; k.DelayRetrig = false;
+            bool porta = false, keepPitch = false, off = false;
+            int offset = -1;
+            for (int s = 0; s < Voice.CMD_SLOTS; s++)
+            {
+                int c = v.ActiveCmd[s], a = v.ActiveArg[s], x = a >> 4, y = a & 15;
+                if (!med) switch (c)
+                {
+                    case 0x03: if (a > 0) k.PortaSpeed = a; porta = true; break;
+                    case 0x05: porta = true; break;
+                    case 0x09: if (a > 0) k.Offset = a * 256; offset = k.Offset; break;
+                    case 0x0C: k.Vol = Math.Min(64, a); break;
+                    case 0x0F: if (a > 0 && a < 0x20) _speedNow = a; break;
+                    case 0x0E:
+                        if (x == 0x4) k.VibWave = y;
+                        else if (x == 0x5) k.Fine = y < 8 ? y : y - 16;
+                        else if (x == 0x7) k.TremWave = y;
+                        else if (x == 0xD && y > 0) k.DelayTick = y;
+                        break;
+                }
+                else switch (c)
+                {
+                    case 0x03: if (a > 0) k.PortaSpeed = a; porta = true; break;
+                    case 0x08: k.InitDecay = x; k.InitHold = y; break;
+                    case 0x09: _speedNow = (a & 31) == 0 ? 32 : a & 31; break;
+                    case 0x0C:
+                    {
+                        int nv = (a & 0x80) != 0 ? a & 0x7F : MedDecimal ? x * 10 + y : a;
+                        if (nv <= 64) k.Vol = nv;
+                        break;
+                    }
+                    case 0x0F:
+                        if (a == 0xF2) k.DelayTick = 3;
+                        else if (a == 0xFD) keepPitch = true;
+                        break;
+                    case 0x15: { int f = (sbyte)a; if (f >= -8 && f <= 7) k.Fine = f; break; }
+                    case 0x19: k.Offset = a * 256; break;
+                    case 0x1F:
+                        if (x > 0 || y > 0) { k.DelayTick = x; k.RetrigTicks = y; k.DelayRetrig = true; }
+                        break;
+                }
+            }
+            if (med) offset = k.Offset;
+
+            if (note == 0xFF) { off = true; note = 0; k.DelayTick = -1; }
+            if (off)
+            {
+                v.TargetGain = 0f; v.HasPendingTrigger = false; v.PendingSnap = null;
+                k.HoldLeft = -1;
+            }
+            if (note == 0) { if (!k.DelayRetrig) k.DelayTick = -1; return; }
+
+            int midi = MidiFromBuzzNote((byte)note);
+            if ((porta || keepPitch) && v.Active && v.Snap != null)
+            {
+                double p = PeriodOf(v, midi, out _, k.Fold);
+                if (p > 0) { if (keepPitch) { k.Per = p; k.NoteMidi = midi; } else k.Target = p; }
+                return;
+            }
+            k.NoteMidi = midi;
+            k.StartPos = Math.Max(0, offset);
+            if (k.DelayTick < 0) Fire(v);
+        }
+
+        // ── Notes ────────────────────────────────────────────────────────────
+
+        // The standard period table, C-1 to B-3.  Used when a wave is tuned to
+        // it (its root plays at one of these periods), because the table is not
+        // exactly equal-tempered.
+        static readonly int[] Std =
+        {
+            856, 808, 762, 720, 678, 640, 604, 570, 538, 508, 480, 453,
+            428, 404, 381, 360, 339, 320, 302, 285, 269, 254, 240, 226,
+            214, 202, 190, 180, 170, 160, 151, 143, 135, 127, 120, 113,
+        };
+
+        /// <summary>
+        /// Amiga period of a note on the current wave, times `fold` (a power of
+        /// two that lifts samples too fast for the Amiga into its range;
+        /// 0 = work it out).  Whole when the wave's own rate is a whole period.
+        /// </summary>
+        double PeriodOf(Voice v, int midi, out WaveSnapshot snap, int fold)
+        {
+            snap = null;
+            var layers = EnsureWaveSnapshots(v.ActiveWaveSlot);
+            snap = WavetableAccess.PickLayerForNote(layers, midi);
+            if (snap == null || snap.SampleRate <= 0) return 0;
+
+            double root = PAL / snap.SampleRate, whole = Math.Round(root);
+            int d = midi - snap.RootNote, ft = v.Trk.Fine;
+            double p;
+            // SampleRate is a whole number of Hz, so allow for its rounding.
+            bool exact = Math.Abs(root - whole) <= root * 0.51 / snap.SampleRate + 1e-6;
+            int i = exact ? Array.IndexOf(Std, (int)whole) : -1;
+            if (i >= 0 && ft == 0 && i + d >= 0 && i + d < Std.Length) p = Std[i + d];
+            else
+            {
+                p = (exact ? whole : root) * Math.Pow(2.0, -d / 12.0 - ft / 96.0);
+                if (exact) p = Math.Round(p);
+            }
+            if (fold == 0) { fold = 1; while (p * fold < 113.0) fold *= 2; }
+            v.Trk.FoldTry = fold;
+            return p * fold;
+        }
+
+        void Fire(Voice v)
+        {
+            var k = v.Trk;
+            if (v.ActiveWaveSlot <= 0) { _triggerFailNoSlot++; return; }
+            double per = PeriodOf(v, k.NoteMidi, out var snap, 0);
+            if (snap == null) { _triggerFailNoSnap++; return; }
+            if (_emulation && snap.Device == null) EnsureDevices(EnsureWaveSnapshots(v.ActiveWaveSlot));
+
+            k.Fold = k.FoldTry;
+            k.Per = k.NotePer = per;
+            k.Target = 0;
+            if (_mode == MODE_MED || k.VibWave < 4) k.VibPos = 0;
+            if (_mode == MODE_MED || k.TremWave < 4) k.TremPos = 0;
+            k.HoldLeft = _mode == MODE_MED && k.InitHold > 0 ? k.InitHold : -1;
+            k.Decay = k.InitDecay; k.Fade = 0;
+            k.Gain = Math.Max(1f, snap.Volume);
+
+            int pos = k.StartPos;
+            if (pos >= snap.Length)
+                pos = _mode == MODE_MED ? 0 : snap.Looped ? snap.LoopStart : snap.Length - 1;
+
+            double inc = PAL * k.Fold / (per * _engineRate);
+            bool sounding = v.Active && v.CurrentGain > 1e-3f;
+            _triggerSuccess++;
+
+            if (sounding && RetriggerParam == 0)
+            {
+                // Soft: Render() fades the old note over 64 samples, then fires.
+                v.HasPendingTrigger = true;
+                v.PendingSnap = snap; v.PendingMidi = k.NoteMidi; v.PendingPos = pos; v.PendingInc = inc; v.PendingVol = v.Volume;
+                v.TargetGain = 0f;
+                return;
+            }
+
+            v.Snap = snap;
+            v.LastNoteMidi = k.NoteMidi; v.CurrentMidi = k.NoteMidi;
+            v.Pos = pos; v.PingPongDir = 1; v.InLoop = false;
+            v.Increment = v.BaseIncrement = inc;
+            v.HasPendingTrigger = false; v.PendingSnap = null;
+            v.Active = true;
+            v.TargetGain = 1f;
+            v.PortaActive = v.VibratoActive = false;
+            if (sounding)
+            {
+                // Instant: the next sample is the new note's, like Paula.  The
+                // converter state is kept, so the DAC path steps from the old
+                // level to the new one.
+                v.CurrentGain = 1f;
+                v.Dac.IdxLast = int.MinValue;
+                v.Dac.Since = 0;
+            }
+            else
+            {
+                v.CurrentGain = RetriggerParam == 0 ? 0f : 1f;
+                v.Dac.NeedsReset = true;
+                v.DacFallback = false;
+                v.OnDac = _emulation && snap.Device != null;
+                v.XfLeft = 0;
+            }
+        }
+
+        // ── Ticks ────────────────────────────────────────────────────────────
+        static readonly int[] PtSine =
+        {
+            0, 24, 49, 74, 97, 120, 141, 161, 180, 197, 212, 224, 235, 244, 250, 253,
+            255, 253, 250, 244, 235, 224, 212, 197, 180, 161, 141, 120, 97, 74, 49, 24,
+        };
+
+        // A ProTracker oscillator: 0..255 for the half cycle, and its sign.
+        static int PtWave(int wave, int pos)
+        {
+            int i = pos & 31;
+            int a = (wave & 3) == 0 ? PtSine[i] : (wave & 3) == 1 ? (pos < 32 ? i * 8 : 255 - i * 8) : 255;
+            return pos < 32 ? a : -a;
+        }
+
+        // OctaMED's sine: one cycle over 32 steps, peak 127.
+        static int MedSine(int pos) => (int)Math.Round(127.0 * Math.Sin(((pos >> 1) & 31) * Math.PI / 16.0));
+
+        double Whole(TrackState k, double p) => k.Per == Math.Floor(k.Per) ? Math.Round(p) : p;
+
+        void SlideVol(TrackState k, int a)
+        {
+            k.Vol = (a >> 4) > 0 ? Math.Min(64, k.Vol + (a >> 4)) : Math.Max(0, k.Vol - (a & 15));
+        }
+
+        void SlidePorta(TrackState k)
+        {
+            if (k.Target <= 0) return;
+            if (k.Per < k.Target) { k.Per += k.PortaSpeed; if (k.Per >= k.Target) { k.Per = k.Target; k.Target = 0; } }
+            else                  { k.Per -= k.PortaSpeed; if (k.Per <= k.Target) { k.Per = k.Target; k.Target = 0; } }
+        }
+
+        void SlideUp(TrackState k, int a)   => k.Per = Math.Max(Math.Min(113.0, k.Per), k.Per - a);
+        void SlideDown(TrackState k, int a) => k.Per = _mode == MODE_MED ? k.Per + a : Math.Min(Math.Max(856.0, k.Per), k.Per + a);
+
+        void RunTick(Voice v, int n)
+        {
+            var k = v.Trk;
+            if (_mode == MODE_MED && k.HoldLeft >= 0 && --k.HoldLeft < 0)
+            {
+                if (k.Decay > 0) k.Fade = k.Decay;
+                else v.TargetGain = 0f;
+            }
+            if (k.Fade > 0) { k.Vol -= k.Fade; if (k.Vol <= 0) { k.Vol = 0; k.Fade = 0; } }
+
+            k.Bend = 0; k.TempVol = -1; k.ArpPer = 0;
+            if (n > 0 && n == k.DelayTick && !k.DelayRetrig) Fire(v);
+
+            for (int s = 0; s < Voice.CMD_SLOTS; s++)
+            {
+                int c = v.ActiveCmd[s], a = v.ActiveArg[s];
+                if (c == 0 && a == 0) continue;
+                if (_mode == MODE_MED) MedTick(v, k, n, c, a, a >> 4, a & 15);
+                else PtTick(v, k, n, c, a, a >> 4, a & 15);
+            }
+
+            // Hand the result to the renderer.
+            double per = (k.ArpPer > 0 ? k.ArpPer : k.Per) + k.Bend;
+            if (per > 0 && k.Fold > 0)
+            {
+                double inc = PAL * k.Fold / (Math.Max(28.0, per) * _engineRate);
+                v.BaseIncrement = inc;
+                if (v.HasPendingTrigger) v.PendingInc = inc; else v.Increment = inc;
+            }
+            // While the old note is still fading out it keeps its own volume.
+            float vol = (k.TempVol >= 0 ? k.TempVol : k.Vol) / 64f * k.Gain;
+            if (v.HasPendingTrigger) v.PendingVol = vol; else v.Volume = vol;
+        }
+
+        void Arpeggio(TrackState k, int semis)
+        {
+            if (semis > 0) k.ArpPer = Whole(k, (_mode == MODE_MED ? k.NotePer : k.Per) * Math.Pow(2.0, -semis / 12.0));
+        }
+
+        void PtTick(Voice v, TrackState k, int n, int c, int a, int x, int y)
+        {
+            switch (c)
+            {
+                case 0x00: if (n % 3 != 0) Arpeggio(k, n % 3 == 1 ? x : y); break;
+                case 0x01: if (n > 0) SlideUp(k, a); break;
+                case 0x02: if (n > 0) SlideDown(k, a); break;
+                case 0x03: if (n > 0) SlidePorta(k); break;
+                case 0x05: if (n > 0) { SlidePorta(k); SlideVol(k, a); } break;
+                case 0x04:
+                case 0x06:
+                    if (n == 0) break;
+                    if (c == 0x04) { if (x > 0) k.VibSpeed = x; if (y > 0) k.VibDepth = y; }
+                    int w = PtWave(k.VibWave, k.VibPos) * k.VibDepth;
+                    k.Bend += w >= 0 ? w >> 7 : -(-w >> 7);
+                    k.VibPos = (k.VibPos + k.VibSpeed) & 63;
+                    if (c == 0x06) SlideVol(k, a);
+                    break;
+                case 0x07:
+                    if (n == 0) break;
+                    if (x > 0) k.TremSpeed = x; if (y > 0) k.TremDepth = y;
+                    int m = PtWave(k.TremWave, k.TremPos) * k.TremDepth;
+                    k.TempVol = Math.Clamp(k.Vol + (m >= 0 ? m >> 6 : -(-m >> 6)), 0, 64);
+                    k.TremPos = (k.TremPos + k.TremSpeed) & 63;
+                    break;
+                case 0x0A: if (n > 0) SlideVol(k, a); break;
+                case 0x0E:
+                    switch (x)
+                    {
+                        case 0x1: if (n == 0) SlideUp(k, y); break;
+                        case 0x2: if (n == 0) SlideDown(k, y); break;
+                        case 0x9: if (y > 0 && n > 0 && n % y == 0) Fire(v); break;
+                        case 0xA: if (n == 0) k.Vol = Math.Min(64, k.Vol + y); break;
+                        case 0xB: if (n == 0) k.Vol = Math.Max(0, k.Vol - y); break;
+                        case 0xC: if (n == y) k.Vol = 0; break;
+                    }
+                    break;
+            }
+        }
+
+        void MedTick(Voice v, TrackState k, int n, int c, int a, int x, int y)
+        {
+            bool slide = n > 0 || !MedSkipFirst;
+            switch (c)
+            {
+                case 0x00: if (n % 3 != 2) Arpeggio(k, n % 3 == 0 ? y : x); else k.ArpPer = k.NotePer; break;
+                case 0x01: if (slide) SlideUp(k, a); break;
+                case 0x02: if (slide) SlideDown(k, a); break;
+                case 0x03: if (slide) SlidePorta(k); break;
+                case 0x05: if (slide) { SlideVol(k, a); SlidePorta(k); } break;
+                case 0x04:
+                case 0x14:
+                case 0x06:
+                    if (c == 0x06) { if (!slide) break; SlideVol(k, a); }
+                    else
+                    {
+                        k.VibShift = c == 0x14 ? 6 : 5;
+                        if (n == 0) { if (y > 0) k.VibDepth = y; if (x > 0) k.VibSpeed = x; }
+                    }
+                    k.Bend += (MedSine(k.VibPos) * k.VibDepth) >> k.VibShift;
+                    k.VibPos = (k.VibPos + k.VibSpeed) & 63;
+                    break;
+                case 0x07:
+                    if (n == 0) { if (y > 0) k.TremDepth = y; if (x > 0) k.TremSpeed = x; }
+                    k.TempVol = Math.Clamp(k.Vol + ((MedSine(k.TremPos) * k.TremDepth) >> 7), 0, 64);
+                    k.TremPos = (k.TremPos + k.TremSpeed) & 63;
+                    break;
+                case 0x0A:
+                case 0x0D: if (slide) SlideVol(k, a); break;
+                case 0x0F:
+                    if ((a == 0xF1 && n == 3) || (a == 0xF3 && (n & 6) != 0)) Fire(v);
+                    else if (a == 0xFE && n == 0) v.TargetGain = 0f;
+                    break;
+                case 0x11: if (n == 0) SlideUp(k, a); break;
+                case 0x12: if (n == 0) SlideDown(k, a); break;
+                case 0x13: if (n < 3) k.Bend -= a; break;
+                case 0x18: if (n == a) k.Vol = 0; break;
+                case 0x1A: if (n == 0) k.Vol = Math.Min(64, k.Vol + a); break;
+                case 0x1B: if (n == 0) k.Vol = Math.Max(0, k.Vol - a); break;
+                case 0x1F:
+                    if (k.NoteMidi < 0 || n < x) break;
+                    if ((x > 0 && n == x) || (y > 0 && n % y == 0)) Fire(v);
+                    break;
+            }
+        }
+
+        // ── Rendering between ticks ──────────────────────────────────────────
+        bool ModeRender(float[][] L, float[][] R, int n, Interp interp)
+        {
+            bool emulate = _emulation, needDac = emulate, any = false;
+            for (int t = 0; !needDac && t < MAX_VOICES; t++)
+                needDac = _voices[t].Active && (_voices[t].OnDac || (_voices[t].XfLeft > 0 && _shadow[t].OnDac));
+            DacBlock dac = needDac ? MakeDacBlock(n) : default;
+
+            for (int at = 0; at < n;)
+            {
+                while (_tick + 1 < _speedNow && _rowPos >= TickStart(_tick + 1))
+                {
+                    _tick++;
+                    foreach (var v in _voices) RunTick(v, _tick);
+                }
+                int len = n - at;
+                if (_tick + 1 < _speedNow) len = Math.Min(len, TickStart(_tick + 1) - _rowPos);
+
+                for (int t = 0; t < MAX_VOICES; t++)
+                {
+                    var v = _voices[t];
+                    if (!v.Active) continue;
+                    any = true;
+                    RenderVoice(t, v, L[t], R[t], len, interp, emulate, in dac, at);
+                }
+                at += len;
+                _rowPos = Math.Min(_rowPos + len, int.MaxValue / 2);
+            }
+            return any;
+        }
+
+        // ── Command names for the status bar ─────────────────────────────────
+        static readonly string[] PtCmds =
+        {
+            "Arpeggio", "Slide up", "Slide down", "Tone portamento", "Vibrato", "Portamento + volume slide",
+            "Vibrato + volume slide", "Tremolo", "(no effect)", "Sample offset (x256)", "Volume slide",
+            "Position jump (ignored)", "Set volume 00-40", "Pattern break (ignored)", "Extended", "Speed 01-1F (tempo ignored)",
+        };
+        static readonly string[] MedCmds =
+        {
+            "Arpeggio", "Slide up", "Slide down", "Portamento", "Vibrato", "Portamento + volume slide",
+            "Vibrato + volume slide", "Tremolo", "Decay / hold", "Ticks per row", "Volume slide", "Position jump (ignored)",
+            "Set volume", "Volume slide", "Synth jump (ignored)", "Misc: F1 twice, F2 delay, F3 three times, FD pitch only, FE stop note",
+            "(MIDI, ignored)", "Slide up once", "Slide down once", "Pitch up on ticks 0-2", "Vibrato (ProTracker depth)", "Finetune",
+            "Loop (ignored)", "(no effect)", "Cut note at tick", "Sample offset (x256)", "Volume up once", "Volume down once",
+            "(MIDI, ignored)", "Next block (ignored)", "Replay line (ignored)", "Delay / retrigger",
+        };
+
+        string DescribeModeCmd(int cmd)
+        {
+            var names = _mode == MODE_MED ? MedCmds : PtCmds;
+            return cmd < names.Length ? string.Format("{0:X2}  {1}", cmd, names[cmd]) : string.Format("{0:X2}  (no effect)", cmd);
+        }
+    }
+}

@@ -58,10 +58,16 @@ GLOBALS = [
     ("Age", 0, 0, 100),
     ("Variant", 0, 0, 3),
     ("Stereo", 0, 0, 1),
+    # ---- tracker modes (appended in v2.0) ----
+    ("Mode", 0, 0, 2),
+    ("Speed", 6, 1, 32),
+    ("MED Options", 0, 0, 3),
+    ("Retrigger", 0, 0, 1),
 ]
 
 # Every preset carries every global, so a preset picked from ReBuzz's menu
-# also resets Master, the mutes and Interpolation to their defaults.
+# also resets Master, the mutes, Interpolation and the tracker mode to their
+# defaults.  (ReBuzz would reset them even if they were left out.)
 
 # Short keys for the table below.
 K = {

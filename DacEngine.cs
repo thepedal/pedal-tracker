@@ -56,7 +56,8 @@ namespace WDE.PedalTracker
         double Mu          = 0.0,    // compander constant for Quantizer 4
         double FilterRatio = 0.0,
         int    FilterPoles = 0,
-        bool   SoftClip    = false); // analogue input stage soft-clips before the ADC
+        bool   SoftClip    = false, // analogue input stage soft-clips before the ADC
+        bool   AsWave      = false); // keep each layer's own rate, if the machine can (SampleRate = its limit)
 
     /// <summary>
     /// A wavetable layer as the emulated sampler holds it: device-rate,
@@ -253,6 +254,13 @@ namespace WDE.PedalTracker
         {
             if (src == null || s == null || src.Length <= 0 || src.SampleRate <= 0) return null;
 
+            // The wave's own rate: no resampling and no input filter, so the
+            // converter only quantises.  A layer above the limit is recorded at
+            // the limit in the normal way.
+            var saved = s;
+            if (s.AsWave && src.SampleRate <= s.SampleRate)
+                s = s with { SampleRate = src.SampleRate, Filter = 0, FilterPoles = 0 };
+
             int    n       = src.Length;
             double srcRate = src.SampleRate;
             int    devRate = Math.Max(500, s.SampleRate);
@@ -279,7 +287,7 @@ namespace WDE.PedalTracker
             return new DeviceSnapshot
             {
                 L = outL, R = outR, IsMono = mono,
-                Length = devLen, Rate = devRate, K = k, Settings = s,
+                Length = devLen, Rate = devRate, K = k, Settings = saved,
             };
         }
 

@@ -245,10 +245,14 @@ namespace WDE.PedalTracker
             _modelNext = new Rect(848, 52, 40, 60);
             _modelName = new Rect(52, 52, 796, 60);
 
+            // Title row: the tracker mode (independent of the emulation)
+            AddSelector(Group.Always, "MODE", "Mode", m => m.ModeParam, PedalTrackerMachine.ModeNames, new Rect(310, 12, 120, 28), Teal, TealDim);
+            AddSelector(Group.Always, "RETRIG", "Retrigger", m => m.RetriggerParam, new[] { "Soft", "Instant" }, new Rect(494, 12, 90, 28), Teal, TealDim);
+
             // ── Model mode: Character ───────────────────────────────────────
             var G = Group.Model;
             AddKnob(G, "RATE", "Rate", m => m.CurrentModel.SnapRate(m.RateParam), 0, 52100, 0, 70, 206, Amber, AmberDim,
-                    v => v >= 10000 ? (v / 1000.0).ToString("0.00", CultureInfo.InvariantCulture) + " kHz"
+                    v => v == SamplerModel.RATE_AS_WAVE ? "as the wave" : v >= 10000 ? (v / 1000.0).ToString("0.00", CultureInfo.InvariantCulture) + " kHz"
                                     : v.ToString(CultureInfo.InvariantCulture) + " Hz").ModelRate = true;
             AddKnob(G, "TONE", "Tone", m => m.ToneParam, 0, 200, 100, 170, 206, Amber, AmberDim,
                     v => v == 100 ? "machine" : ((v - 100) / 50.0).ToString("+0.0;-0.0", CultureInfo.InvariantCulture) + " oct");
@@ -343,6 +347,7 @@ namespace WDE.PedalTracker
         static int[] SortedRates(SamplerModel md)
         {
             var a = (int[])md.Rates.Clone();
+            if (md.Amiga) { Array.Resize(ref a, a.Length + 1); a[a.Length - 1] = SamplerModel.RATE_AS_WAVE; }
             Array.Sort(a);
             return a;
         }
@@ -378,7 +383,7 @@ namespace WDE.PedalTracker
             Text(dc, "v" + PedalTrackerMachine.Version, UiFace, 10, DimBrush, new Point(22 + t1.Width + t2.Width, 22));
             bool emu = m?.EmulationParam ?? false;
             if (m != null && !emu)
-                Text(dc, "CLEAN PLAYBACK: sampler settings not in use", BoldFace, 12, Amber, new Point(330, 18));
+                Text(dc, "CLEAN PLAYBACK", BoldFace, 12, Amber, new Point(616, 18));
             Button(dc, _emuButton, emu ? "EMULATION ON" : "EMULATION OFF", emu, Teal, TealDim);
 
             if (m == null)
@@ -421,7 +426,7 @@ namespace WDE.PedalTracker
                         break;
                     }
                     case Selector s:
-                        DrawSelector(dc, s, m, emu);
+                        DrawSelector(dc, s, m, s.Group != Group.Always ? emu : s.ParamName == "Mode" || m.ModeParam != 0);
                         break;
                 }
             }
@@ -455,7 +460,7 @@ namespace WDE.PedalTracker
                 ? string.Format(CultureInfo.InvariantCulture, "{0}, YM2149 volume levels ({1}){2}", md.RateText(s.SampleRate),
                                 s.Quantizer == 5 ? "16, one channel" : "three channels summed", s.Mono ? ", mono" : ", stereo")
                 : string.Format(CultureInfo.InvariantCulture, "{0}, {1}-bit{2}{3}",
-                md.RateText(s.SampleRate), s.Bits, s.Quantizer == 4 ? " non-linear" : " linear", s.Mono ? ", mono" : ", stereo");
+                s.AsWave ? "each sample at its own rate" : md.RateText(s.SampleRate), s.Bits, s.Quantizer == 4 ? " non-linear" : " linear", s.Mono ? ", mono" : ", stereo");
             string play = b.PeriodClock > 0 ? "period clock: 3.55 MHz / whole periods, 64-step volume" + (m.PerTrack ? ", hard panned" : ", centred")
                         : b.Clock == 0 ? "variable clock (pitch moves the clock)"
                         : (b.Clock == 1 ? "drop-sample" : b.Clock == 2 ? "linear" : "4-point") + " at a fixed "
@@ -543,7 +548,8 @@ namespace WDE.PedalTracker
             var opts = OptionsOf(s, m);
             int value = s.Get(m);
             bool usable = opts.Length > 0;
-            Text(dc, s.Label, BoldFace, 10, DimBrush, new Point(r.Left + 2, r.Top - 15));
+            Text(dc, s.Label, BoldFace, 10, DimBrush, s.Group == Group.Always ? new Point(r.Left - 10 - s.Label.Length * 7, r.Top + 8)
+                                                                            : new Point(r.Left + 2, r.Top - 15));
             dc.DrawRoundedRectangle(ButtonOff, BorderPen, r, 4, 4);
             dc.DrawRectangle(enabled && usable ? s.Accent : s.AccentDim, null, new Rect(r.Left, r.Top + 4, 3, r.Height - 8));
             string txt = !usable ? "— (none for this model)"
@@ -900,7 +906,7 @@ namespace WDE.PedalTracker
                     var items = new List<(string, int, bool)>();
                     int cur = k.Get(m);
                     var list = k.ModelRate ? RateChoices(m.CurrentModel) : new List<int>(CommonRates);
-                    foreach (int r in list) items.Add((r.ToString("N0", CultureInfo.InvariantCulture) + " Hz", r, r == cur));
+                    foreach (int r in list) items.Add((r == SamplerModel.RATE_AS_WAVE ? "As the wave" : r.ToString("N0", CultureInfo.InvariantCulture) + " Hz", r, r == cur));
                     ShowMenu(items, v => SetParam(k.ParamName, v));
                     e.Handled = true;
                     break;

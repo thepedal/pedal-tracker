@@ -97,6 +97,21 @@ namespace WDE.PedalTracker
         public WaveSnapshot PendingSnap;
         public int          PendingMidi;
         public int          PendingPos;     // start-of-playback frame
+        public double       PendingInc;     // > 0: its increment (tracker modes); 0 = from PendingMidi
+        public float        PendingVol;     // its volume, used with PendingInc
+
+        // ── ProTracker / OctaMED modes (TrackerModes.cs) ─────────────────────
+        // OwnVolume: Volume already includes the wave's volume.
+        public readonly TrackState Trk = new TrackState();
+        public bool OwnVolume;
+        public float WaveGain(WaveSnapshot s) => OwnVolume ? 1f : s.Volume;
+        public double TakePendingInc(double engineRate)
+        {
+            double inc = PendingInc > 0 ? PendingInc : VoiceRender.IncrementFor(PendingMidi, PendingSnap, engineRate);
+            if (PendingInc > 0) Volume = PendingVol;
+            PendingInc = 0;
+            return inc;
+        }
 
         // ── DAC emulation state ──────────────────────────────────────────────
         // OnDac: which path this voice is playing through right now (false =
@@ -126,7 +141,8 @@ namespace WDE.PedalTracker
             CurrentGain = v.CurrentGain;     TargetGain = v.TargetGain;
             HasPendingTrigger = v.HasPendingTrigger;
             PendingSnap = v.PendingSnap;     PendingMidi = v.PendingMidi;
-            PendingPos = v.PendingPos;
+            PendingPos = v.PendingPos;       PendingInc = v.PendingInc;       PendingVol = v.PendingVol;
+            OwnVolume = v.OwnVolume;
             OnDac = v.OnDac;                 DacFallback = false;
 
             var d = Dac; Dac = v.Dac; v.Dac = d;
@@ -168,7 +184,8 @@ namespace WDE.PedalTracker
             CurrentGain = 0f; TargetGain = 0f;
             HasPendingTrigger = false;
             PendingSnap = null;
-            PendingMidi = 0; PendingPos = 0;
+            PendingMidi = 0; PendingPos = 0; PendingInc = 0;
+            Trk.Reset();
             Dac.NeedsReset = true;
             DacFallback = false;
             OnDac = false;
@@ -225,7 +242,7 @@ namespace WDE.PedalTracker
             double pos = v.Pos + padHead;
             double inc = v.Increment;
             int    dir = v.PingPongDir;
-            float  amp = v.Volume * snap.Volume * masterGain;
+            float  amp = v.Volume * v.WaveGain(snap) * masterGain;
 
             float curGain = v.CurrentGain;
             float tgtGain = v.TargetGain;
@@ -279,7 +296,7 @@ namespace WDE.PedalTracker
                         v.Pos           = v.PendingPos;
                         v.PingPongDir   = 1;
                         v.InLoop        = false;
-                        v.Increment     = IncrementFor(v.PendingMidi, v.PendingSnap, engineSampleRate);
+                        v.Increment     = v.TakePendingInc(engineSampleRate);
                         v.BaseIncrement = v.Increment;          // un-modulated base for vibrato
 
                         v.HasPendingTrigger = false;
@@ -299,7 +316,7 @@ namespace WDE.PedalTracker
                         pos       = v.Pos + padHead;
                         inc       = v.Increment;
                         dir       = v.PingPongDir;
-                        amp       = v.Volume * snap.Volume * masterGain;
+                        amp       = v.Volume * v.WaveGain(snap) * masterGain;
 
                         // Re-evaluate bypass for the new wave/note.  The
                         // PortaActive/VibratoActive flags were just cleared
@@ -431,6 +448,36 @@ namespace WDE.PedalTracker
             double pitchRatio = System.Math.Pow(2.0, noteDelta / 12.0);
             double srRatio    = (double)snap.SampleRate / engineRate;
             return pitchRatio * srRatio;
+        }
+    }
+
+    /// <summary>Per-track state of the ProTracker and OctaMED modes.</summary>
+    internal sealed class TrackState
+    {
+        public int    Vol, TempVol;          // 0..64; TempVol >= 0 replaces Vol for one tick (tremolo)
+        public float  Gain;                  // wave volumes above 100 %
+        public double Per, NotePer, Target;  // period now, as triggered, and the portamento target (0 = none)
+        public double ArpPer, Bend;          // this tick's arpeggio period and vibrato offset
+        public int    Fold, FoldTry;         // see PeriodOf
+        public int    NoteMidi, Fine, StartPos, Offset;
+        public int    PortaSpeed;
+        public int    VibPos, VibSpeed, VibDepth, VibWave, VibShift;
+        public int    TremPos, TremSpeed, TremDepth, TremWave;
+        public int    DelayTick, RetrigTicks;
+        public bool   DelayRetrig;
+        public int    InitHold, InitDecay, HoldLeft, Decay, Fade;
+
+        public TrackState() => Reset();
+
+        public void Reset()
+        {
+            Vol = 64; TempVol = -1; Gain = 1f;
+            Per = NotePer = Target = ArpPer = Bend = 0;
+            Fold = FoldTry = 0; NoteMidi = -1; Fine = StartPos = Offset = 0; PortaSpeed = 0;
+            VibPos = VibSpeed = VibDepth = VibWave = 0; VibShift = 5;
+            TremPos = TremSpeed = TremDepth = TremWave = 0;
+            DelayTick = -1; RetrigTicks = 0; DelayRetrig = false;
+            InitHold = InitDecay = Decay = Fade = 0; HoldLeft = -1;
         }
     }
 }

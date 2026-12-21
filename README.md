@@ -13,12 +13,26 @@ It plays in one of two ways, chosen with the **Emulation** switch:
   back through a model of a classic sampler, an Amiga or Atari computer, or a
   budget sampling keyboard, or through a converter you set up yourself.
 
-> **Status: v1.8.2.** 1.8.0 merged Pedal Tracker DAC 1.2.0 into Pedal Tracker 1.7.3.
-> With Emulation off, the output is bit-identical to 1.7.3 in an offline
-> comparison. Earlier 1.8 builds have been played in ReBuzz; 1.8.2 has
-> not yet.
+Its **Mode** sets how patterns are read: Matilde (the default), ProTracker or
+OctaMED. The two choices are independent.
+
+> **Status: v2.0.0.** Tested offline only; not yet played in ReBuzz. In Matilde
+> mode the output is still bit-identical to 1.7.3 with Emulation off.
 
 ---
+
+## What's new in 2.0.0
+
+- **ProTracker and OctaMED modes.** A new **Mode** parameter changes the effect
+  commands, the volume scale (00-40, linear) and the timing: each row is split
+  into **Speed** ticks, and effects run on every tick. Old songs open in Matilde
+  mode and play as before. See *ProTracker and OctaMED modes*.
+- **Amiga rate "as the wave".** On the Amiga models, Rate can now leave each
+  sample at its own rate, as a tracker module does. Samples that came from a
+  module then play back byte for byte, without an extra resampling.
+- **Instant retrigger.** In the new modes, **Retrigger** can cut straight to the
+  new note, as the Amiga does, instead of fading the old one for 64 samples.
+- MODE and RETRIG are on the panel's title bar, and Mode is on the right-click menu.
 
 ## What's new in 1.8.2
 
@@ -153,6 +167,79 @@ not just at row boundaries. Note delay reuses the same anti-click envelope
 as a normal trigger, so a delayed note on top of a still-sustaining voice
 remains click-free.
 
+## ProTracker and OctaMED modes
+
+The tables above describe Matilde mode. In the other two modes:
+
+- **Timing.** A row lasts one ReBuzz tick and is split into **Speed** ticks.
+  A module's line at tempo 125 and speed 6 is BPM 125, TPB 4, Speed 6. At speed 3
+  use TPB 8 and Speed 3.
+- **Volume** is 00-40 and linear. A wave number sets it from the wave's own volume;
+  the Volume column and volume commands then replace it.
+- **Pitch** moves in Amiga periods (PAL), so slides, vibrato and portamento bend
+  by the amounts written in the module. A wave too fast for the Amiga is handled as
+  if it were octaves lower: in tune, with usable slides.
+- **Commands last for one row.** `00` with an argument is an arpeggio.
+- **Both effect columns work together**, so one row can hold two commands.
+- **An argument of FF can't be entered** (columns stop at FE). Write `9FF` as `9FE`,
+  and OctaMED's `FFF` as a note-off.
+- **Song-wide commands do nothing here:** tempo, jumps, breaks and pattern loops
+  belong to ReBuzz's sequencer. A speed command changes only this machine, until
+  the next one, until the Speed parameter moves, or until Play is pressed again.
+
+### ProTracker commands
+
+| Cmd | Effect |
+|---|---|
+| `00 xy` | Arpeggio: note, +x, +y semitones |
+| `01 xx` / `02 xx` | Slide up / down |
+| `03 xx` | Tone portamento to the note (`00` = last speed) |
+| `04 xy` | Vibrato, speed x, depth y |
+| `05 xy` / `06 xy` | Portamento / vibrato with a volume slide |
+| `07 xy` | Tremolo |
+| `09 xx` | Start at sample xx * 256 (`00` = last offset) |
+| `0A xy` | Volume slide, x up or y down |
+| `0C xx` | Set volume, 00-40 |
+| `0E 1x` / `0E 2x` | Fine slide up / down |
+| `0E 4x` / `0E 7x` | Vibrato / tremolo waveform |
+| `0E 5x` | Finetune |
+| `0E 9x` | Retrigger every x ticks |
+| `0E Ax` / `0E Bx` | Fine volume up / down |
+| `0E Cx` / `0E Dx` | Cut / delay the note, x ticks |
+| `0F xx` | Speed, 01-1F |
+
+Not supported: `08`, `0B`, `0D`, `0E 0x`, `3x`, `6x`, `8x`, `Ex`, `Fx`, and `0F 20` and up.
+
+### OctaMED commands
+
+| Cmd | Effect |
+|---|---|
+| `00 xy` | Arpeggio: +y, +x, note |
+| `01 xx` / `02 xx` | Slide up / down |
+| `03 xx` | Portamento to the note |
+| `04 xy` / `14 xy` | Vibrato / vibrato at ProTracker depth |
+| `05 xy` / `06 xy` | Portamento / vibrato with a volume slide |
+| `07 xy` | Tremolo |
+| `08 xy` | Decay x, hold y ticks |
+| `09 xx` | Ticks per row (`00` = 32) |
+| `0A xy` / `0D xy` | Volume slide |
+| `0C xx` | Set volume (decimal or hex, see below); 80-C0 is always hex |
+| `0F F1` / `F2` / `F3` | Play twice / delay to tick 3 / play three times |
+| `0F FD` / `FE` | Change pitch without a new note / stop the note |
+| `11 xx` / `12 xx` | Slide up / down once |
+| `13 xx` | Raise the pitch on the first three ticks |
+| `15 xx` | Finetune, F8-07 |
+| `18 xx` | Cut the note at tick xx |
+| `19 xx` | Start at sample xx * 256 |
+| `1A xx` / `1B xx` | Volume up / down once |
+| `1F xy` | Delay x ticks, then retrigger every y |
+
+Not supported: tempo and the other `0F` commands, `0B`, `0E`, `10`, `16`, `1C`-`1E`.
+
+**MED Options** matches the module's settings: whether `0C` is decimal (OctaMED's
+default) or hex, and whether slides also run on the first tick (OctaMED) or skip
+it (as ProTracker does).
+
 ## Outputs, mutes and import
 
 - **Outputs:** Master, plus one stereo output per track (Track 1 ... 16). Master
@@ -261,7 +348,7 @@ from a real unit, so these are informed models, not circuit captures.
 
 | Control | What it does |
 |---|---|
-| **Rate** | The machine's sample rate. It steps through the machine's own rates, or sweeps its range on the S900/S950. Double-click returns to the machine's default. |
+| **Rate** | The machine's sample rate. On the Amigas it can also be *as the wave* (value 1): no resampling and no input filter, up to 28.8 kHz. It steps through the machine's own rates, or sweeps its range on the S900/S950. Double-click returns to the machine's default. |
 | **Tone** | The machine's filter, up to two octaves either side of where the machine sets it. On machines without a voice filter it moves the output filter. |
 | **Reso** | Extra resonance on machines with a resonant filter (the knob is dimmed otherwise). |
 | **Grit** | Up to +9 dB more into the converter, so it clips sooner (the SP-1200's input stage saturates first), plus a harder output stage. |
@@ -385,9 +472,11 @@ the parameter window too.
 The Pedal Tracker globals come first, in the same order (Master, Mute, Mute
 Inertia, Mute Track 1-16, Interpolation). Then come the emulation
 parameters, which only the Custom model uses (DAC Level and Dry/Wet apply to
-every model). Last come the model parameters: **Model**, **Rate**,
+every model). Next come the model parameters: **Model**, **Rate**,
 **Tone**, **Reso**, **Grit**, **Age**, **Variant** and **Stereo** (see
-*Character controls*).
+*Character controls*). Last come **Mode**, **Speed**, **MED Options** and
+**Retrigger** (see *ProTracker and OctaMED modes*); the last three do nothing in
+Matilde mode.
 
 **Songs saved with Pedal Tracker DAC v1.0** have no Model setting, so they open with the default
 model (Akai S950). Set Model to Custom to get their original sound back.
@@ -428,7 +517,8 @@ The Custom parameters:
 - four Custom settings.
 
 Every other preset turns Emulation on. A preset from ReBuzz's preset menu carries every global parameter, so it also
-resets Master, the mutes and Interpolation to their defaults. To change the
+resets Master, the mutes, Interpolation and **Mode** to their defaults. In a
+ProTracker or OctaMED song, pick the machine on the panel instead. To change the
 bank, edit the table in `gen_presets.py` and run it. It also checks the table
 against the parameter declarations (`--check` checks only).
 
@@ -485,6 +575,7 @@ referenced from the install folder).
 |---|---|
 | `PedalTracker.cs` | machine: parameters, setters, `Work()`, clean / emulated switching, menu |
 | `Voice.cs` | per-track voice state and the clean renderer |
+| `TrackerModes.cs` | the ProTracker and OctaMED modes: ticks, periods and commands |
 | `Interpolation.cs` | six interpolation kernels, including the sinc tables |
 | `Wavetable.cs` | wave snapshots, multi-layer aware |
 | `MatildeImport.cs` | pattern import |
