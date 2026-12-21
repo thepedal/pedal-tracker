@@ -503,11 +503,14 @@ namespace WDE.PedalTracker
         }
 
         /// <summary>
-        /// Per-track differences.  Only the SP-1200 has them: its eight
-        /// channels have different output filters.  Track t uses channel t % 8.
+        /// Per-track differences.  The SP-1200's eight channels have different
+        /// output filters (track t uses channel t % 8), and the Amiga's hard-pan
+        /// variants put each track on a Paula channel.  A machine with a single
+        /// track is not hard-panned: it would only ever use channel 0 (left),
+        /// and is placed by its connection's panning instead.
         /// </summary>
-        public static bool HasPerTrack(int model, int variant)
-            => model == SP1200 || ((model == AMIGA500 || model == AMIGA1200) && variant <= 1);
+        public static bool HasPerTrack(int model, int variant, int tracks)
+            => model == SP1200 || ((model == AMIGA500 || model == AMIGA1200) && variant <= 1 && tracks != 1);
 
         public static void ApplyTrack(ref DacBlock b, int model, int variant, int track, int tone, int reso)
         {

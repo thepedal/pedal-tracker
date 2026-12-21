@@ -61,7 +61,7 @@ namespace WDE.PedalTracker
         OutputCount = MAX_VOICES + 1)]      // master + one per track
     public class PedalTrackerMachine : IBuzzMachine, INotifyPropertyChanged, IDisposable
     {
-        internal const string Version = "1.8.0";
+        internal const string Version = "1.8.1";
 
         // ── Constants ────────────────────────────────────────────────────────
         public const int MAX_VOICES = 16;        // matches Matilde's track limit
@@ -1053,7 +1053,9 @@ namespace WDE.PedalTracker
                 {
                     var vs = CurrentModel.Variants;
                     if (vs.Length == 0) return "(none for this model)";
-                    return vs[Math.Clamp(value, 0, vs.Length - 1)];
+                    string vt = vs[Math.Clamp(value, 0, vs.Length - 1)];
+                    return (_model == Models.AMIGA500 || _model == Models.AMIGA1200) && value <= 1 && Tracks == 1
+                        ? vt + " (centred: only one track)" : vt;
                 }
                 case "Dry/Wet":
                     return value == 100 ? "100 % wet" : value == 0 ? "dry (clean)" : value + " % wet";
@@ -1354,11 +1356,20 @@ namespace WDE.PedalTracker
             if (v.XfLeft <= 0) { v.XfLeft = 0; s.Active = false; s.Snap = null; s.PendingSnap = null; }
         }
 
+        // Tracks in this machine (0 if the host can't say).  A plain field read
+        // in ReBuzz, so it is fine from Work().
+        internal int Tracks => host?.Machine?.TrackCount ?? 0;
+
+        // Does the current model treat tracks differently?  Only the Amiga
+        // models need to know the track count.
+        internal bool PerTrack => Models.HasPerTrack(_model, _variant,
+            _model == Models.AMIGA500 || _model == Models.AMIGA1200 ? Tracks : 0);
+
         void RenderPath(int t, Voice v, float[] L, float[] R, int n, Interp interp, in DacBlock dac)
         {
             if (!v.OnDac)
                 VoiceRender.Render(v, L, R, n, interp, _engineRate, 1f);
-            else if (Models.HasPerTrack(_model, _variant))
+            else if (PerTrack)
             {
                 var tb = dac;
                 Models.ApplyTrack(ref tb, _model, _variant, t, ToneParam, ResoParam);

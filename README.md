@@ -13,11 +13,17 @@ It plays in one of two ways, chosen with the **Emulation** switch:
   back through a model of a classic sampler, an Amiga or Atari computer, or a
   budget sampling keyboard, or through a converter you set up yourself.
 
-> **Status: v1.8.0.** Merges Pedal Tracker DAC 1.2.0 into Pedal Tracker 1.7.3.
+> **Status: v1.8.1.** 1.8.0 merged Pedal Tracker DAC 1.2.0 into Pedal Tracker 1.7.3.
 > With Emulation off, the output is bit-identical to 1.7.3 in an offline
-> comparison. This version has not been run in ReBuzz yet.
+> comparison. 1.8.0 has been built and played in ReBuzz; 1.8.1 has not yet.
 
 ---
+
+## What's new in 1.8.1
+
+- **Amiga models with a single track play centred.** The hard-pan variants put
+  track 1 on the left, so a song with one tracker per channel came out on the
+  left only. With two or more tracks, hard panning works as before.
 
 ## What's new in 1.8.0
 
@@ -257,7 +263,9 @@ through the fixed pairs, and 7-8 (15-16) unfiltered. Put kicks and basses on
 
 **Amiga channels.** Paula had four channels, two on each side. With a
 hard-pan variant, tracks 1-16 cycle through them: tracks 1 and 4 (5 and 8, and
-so on) go left, 2 and 3 right, as a ProTracker module plays. The centred
+so on) go left, 2 and 3 right, as a ProTracker module plays. A Pedal Tracker with
+only **one track** always plays centred, so a song with one tracker per channel is
+placed by its connection panning. The centred
 variants put every track in the middle. **Tone** moves the LED filter on the
 LED variants and the fixed filter otherwise.
 

@@ -227,6 +227,7 @@ namespace WDE.PedalTracker
                 foreach (var c in _controls) h = h * 31 + c.Get(m);
                 h = h * 31 + (m.EmulationParam ? 1 : 0);
                 h = h * 31 + m.ModelParam;
+                h = h * 31 + m.Tracks;
                 h = h * 31 + m.AdcPending;
                 h = h * 31 + m.InterpParam;
                 return h;
@@ -455,7 +456,7 @@ namespace WDE.PedalTracker
                                 s.Quantizer == 5 ? "16, one channel" : "three channels summed", s.Mono ? ", mono" : ", stereo")
                 : string.Format(CultureInfo.InvariantCulture, "{0}, {1}-bit{2}{3}",
                 md.RateText(s.SampleRate), s.Bits, s.Quantizer == 4 ? " non-linear" : " linear", s.Mono ? ", mono" : ", stereo");
-            string play = b.PeriodClock > 0 ? "period clock: 3.55 MHz / whole periods, 64-step volume" + (b.Pan == 0 && !Models.HasPerTrack(m.ModelParam, m.VariantParam) ? "" : ", hard panned")
+            string play = b.PeriodClock > 0 ? "period clock: 3.55 MHz / whole periods, 64-step volume" + (m.PerTrack ? ", hard panned" : ", centred")
                         : b.Clock == 0 ? "variable clock (pitch moves the clock)"
                         : (b.Clock == 1 ? "drop-sample" : b.Clock == 2 ? "linear" : "4-point") + " at a fixed "
                           + md.RateText((int)b.FixedClock);
@@ -660,7 +661,7 @@ namespace WDE.PedalTracker
             int nShow = (int)(fsim * show), nWarm = (int)(fsim * warm);
             var s = m.CurrentAdc ?? new AdcSettings(26040, 12, 0, false, 1, 0f, false, false);
             var b = m.DescribeBlock();
-            if (Models.HasPerTrack(m.ModelParam, m.VariantParam)) Models.ApplyTrack(ref b, m.ModelParam, m.VariantParam, 0, m.ToneParam, m.ResoParam);
+            if (m.PerTrack) Models.ApplyTrack(ref b, m.ModelParam, m.VariantParam, 0, m.ToneParam, m.ResoParam);
             bool emu = m.EmulationParam;
             double dev = s.SampleRate;
             double outClock = b.Clock == 0 ? dev : b.FixedClock;
