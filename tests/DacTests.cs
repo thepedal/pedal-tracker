@@ -652,9 +652,9 @@ namespace WDE.PedalTracker.Tests
             double At(int model, int variant)
             {
                 var m = Models.Get(model);
-                src.Device = AdcProcessor.Build(src, Models.MakeAdc(m, 28867, 0, false), () => false);
-                var y = Run(Start(src), 30000, ModelBlock(m, 28867, variant: variant));
-                return Db(Level(y, 12000, 16384, 6000 * 28867.0 / 28867.0 * (3546895.0 / Math.Round(3546895.0 / 28867)) / (3546895.0 / 123)));
+                src.Device = AdcProcessor.Build(src, Models.MakeAdc(m, 28836, 0, false), () => false);
+                var y = Run(Start(src), 30000, ModelBlock(m, 28836, variant: variant));
+                return Db(Level(y, 12000, 16384, 6000 * 28836.0 / 28836.0 * (3546895.0 / Math.Round(3546895.0 / 28836)) / (3546895.0 / 123)));
             }
             double a1200 = At(Models.AMIGA1200, 2), a500 = At(Models.AMIGA500, 2), led = At(Models.AMIGA500, 3);
             Check(a1200 > a500 + 2 && a500 > led + 6,
@@ -665,13 +665,13 @@ namespace WDE.PedalTracker.Tests
         {
             // A real Amiga's output stage doesn't saturate a full-scale sample.
             // Grit still does, on purpose.
-            var src = Sine(440, 28867, 28867, amp: 0.99);
+            var src = Sine(440, 28836, 28836, amp: 0.99);
             (double level, double h3) At(int model, int grit)
             {
                 var m = Models.Get(model);
-                src.Device = AdcProcessor.Build(src, Models.MakeAdc(m, 28867, 0, false), () => false);
-                double f = 440 * (3546895.0 / Math.Round(3546895.0 / 28867)) / 28867.0;
-                var y = Run(Start(src), 40000, ModelBlock(m, 28867, variant: 2, grit: grit));
+                src.Device = AdcProcessor.Build(src, Models.MakeAdc(m, 28836, 0, false), () => false);
+                double f = 440 * (3546895.0 / Math.Round(3546895.0 / 28836)) / 28836.0;
+                var y = Run(Start(src), 40000, ModelBlock(m, 28836, variant: 2, grit: grit));
                 double l1 = Level(y, 12000, 16384, f);
                 return (l1, Db(Level(y, 12000, 16384, 3 * f) / l1));
             }

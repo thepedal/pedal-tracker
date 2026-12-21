@@ -184,7 +184,8 @@ namespace WDE.PedalTracker
     internal static class VoiceRender
     {
         /// <summary>
-        /// Render `n` stereo samples from voice `v`, mixing into outL/outR.
+        /// Render `n` stereo samples from voice `v`, mixing into outL/outR
+        /// from index `offset`.
         /// outL/outR are the L and R fields of the host's Sample[] buffer
         /// flattened to two parallel arrays for inner-loop simplicity; the
         /// caller copies them back into Sample[] after all voices are mixed.
@@ -205,7 +206,7 @@ namespace WDE.PedalTracker
         public static System.Action<string> Trace;
 
         public static void Render(Voice v, float[] outL, float[] outR, int n,
-                                  Interp interp, double engineSampleRate, float masterGain)
+                                  Interp interp, double engineSampleRate, float masterGain, int offset = 0)
         {
             if (!v.Active || v.Snap == null) return;
             if (v.Increment <= 0) return;
@@ -386,8 +387,8 @@ namespace WDE.PedalTracker
                         break;
                 }
 
-                outL[i] += l * amp * curGain;
-                outR[i] += r * amp * curGain;
+                outL[offset + i] += l * amp * curGain;
+                outR[offset + i] += r * amp * curGain;
 
                 pos += inc * dir;
             }

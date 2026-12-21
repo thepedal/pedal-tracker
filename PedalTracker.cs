@@ -61,7 +61,7 @@ namespace WDE.PedalTracker
         OutputCount = MAX_VOICES + 1)]      // master + one per track
     public class PedalTrackerMachine : IBuzzMachine, INotifyPropertyChanged, IDisposable
     {
-        internal const string Version = "1.8.1";
+        internal const string Version = "1.8.2";
 
         // ── Constants ────────────────────────────────────────────────────────
         public const int MAX_VOICES = 16;        // matches Matilde's track limit
@@ -259,7 +259,7 @@ namespace WDE.PedalTracker
             // background re-recording thread.
             Blep.Ensure();
             _adc = MakeAdcSettings();
-            _builder = new AdcBuilder(() => _emulation ? _adc : null, CollectLayers);
+            _builder = new AdcBuilder(() => _emulation ? _adc : null, CollectLayers, SnapWantedWaves);
 
             for (int i = 0; i < MAX_VOICES; i++) _shadow[i] = new Voice();
         }
@@ -446,7 +446,7 @@ namespace WDE.PedalTracker
                 if (_emulation == value) return;
                 _emulation = value;
                 // Work() sees the change and crossfades each sounding voice.
-                if (value) _builder?.Kick();
+                if (value) { _scanStage = 0; _scanIn = 0; _imagesStale = true; _builder?.Kick(); }
             }
         }
         volatile bool _emulation = false;
@@ -717,6 +717,7 @@ namespace WDE.PedalTracker
             var s = MakeAdcSettings();
             if (s.Equals(_adc)) return;
             _adc = s;
+            _imagesStale = true;
             if (_emulation) _builder?.Kick();
         }
 
@@ -740,13 +741,14 @@ namespace WDE.PedalTracker
         {
             if (layers == null || !_emulation) return;
             var s = _adc;
+            bool all = Offline;             // no deadline: convert everything here
             bool kick = false;
             foreach (var l in layers)
             {
                 if (l == null) continue;
                 var dev = l.Device;
                 if (dev != null && s.Equals(dev.Settings)) continue;
-                if (dev == null && l.Length <= SYNC_BUILD_MAX)
+                if (all || (dev == null && l.Length <= SYNC_BUILD_MAX))
                 {
                     var built = AdcProcessor.Build(l, s, () => false);
                     if (built != null) { l.Device = built; continue; }
@@ -754,6 +756,68 @@ namespace WDE.PedalTracker
                 kick = true;
             }
             if (kick) _builder?.Kick();
+        }
+
+        // ── Having the images ready in time ──────────────────────────────────
+        // A song render (the recorder's Render functions) runs faster than real
+        // time, so nothing may be left to the builder thread there: the images
+        // are converted on the spot, and a render always comes out the same.
+        bool Offline { get { try { return Buzz?.OverrideAudioDriver ?? false; } catch { return false; } } }
+        volatile bool _imagesStale;
+
+        void RefreshImagesOffline()
+        {
+            if (!_imagesStale || !Offline) return;
+            _imagesStale = false;
+            foreach (var kv in _waveCache) EnsureDevices(kv.Value);
+        }
+
+        // In live playback the waves this machine's patterns use are converted
+        // in the background before they are needed: when the emulation is turned
+        // on or a song loads (again after 1 s and 5 s, as the song may still be
+        // loading), and on every Play.  Reading the patterns needs the UI
+        // thread; snapshots and conversion happen on the builder thread.
+        int _scanStage;                     // scans done since the emulation was turned on
+        long _scanIn;                       // samples until the next one
+        volatile bool _scanning;
+        readonly ConcurrentDictionary<int, byte> _wanted = new ConcurrentDictionary<int, byte>();
+
+        void PrepareWaves(int n)
+        {
+            if (!_emulation || _scanStage > 2) return;
+            _scanIn -= n;
+            if (_scanIn > 0 || _scanning) return;
+            _scanIn = (long)(_engineRate * (_scanStage == 0 ? 1 : 4));
+            _scanStage++;
+            var disp = System.Windows.Application.Current?.Dispatcher;
+            if (disp == null) return;
+            _scanning = true;
+            disp.BeginInvoke(new Action(ScanPatterns));
+        }
+
+        void ScanPatterns()
+        {
+            try { WantWaves(MatildeImport.WavesUsed(host?.Machine)); }
+            catch { }
+            finally { _scanning = false; }
+        }
+
+        internal void WantWaves(IEnumerable<int> slots)
+        {
+            if (slots == null || _disposed) return;
+            foreach (int w in slots) if (w > 0 && w <= MAX_WAVE) _wanted[w] = 0;
+            if (_emulation && !_wanted.IsEmpty) _builder?.Kick();
+        }
+
+        // Builder thread: snapshot the wanted waves; BuildAll converts them.
+        void SnapWantedWaves()
+        {
+            foreach (var kv in _wanted)
+            {
+                if (_disposed || !_emulation) return;
+                _wanted.TryRemove(kv.Key, out _);
+                EnsureWaveSnapshots(kv.Key);
+            }
         }
 
         static float DbParam(int v) => (float)Math.Pow(10.0, (v - 48) * 0.5 / 20.0);
@@ -1135,6 +1199,7 @@ namespace WDE.PedalTracker
             // align with a fresh tick boundary.  When `newRow` is true we
             // also clear stale Active effect state for slots that didn't get
             // a fresh setter call this row.
+            RefreshImagesOffline();
             ApplyPendingParameters(newRow);
 
             // Detect transitions of the master Play / Stop control.  When
@@ -1142,6 +1207,7 @@ namespace WDE.PedalTracker
             // pattern engine has stopped delivering setter calls but Work()
             // keeps being called, so without this, voices ring out forever.
             CheckTransport();
+            PrepareWaves(n);
 
             // Pattern-tick edge → run continuous effect-command processors
             // exactly once per row (slides, volume slide, etc).
@@ -1708,6 +1774,11 @@ namespace WDE.PedalTracker
                 // reaches zero.
                 StopAllVoices();
             }
+            else if (nowPlaying && !_wasPlaying)
+            {
+                // Play: look for waves added to the patterns since last time.
+                _scanStage = 2; _scanIn = 0;
+            }
             _wasPlaying = nowPlaying;
         }
 
@@ -2080,6 +2151,11 @@ namespace WDE.PedalTracker
                 // snapshot is published, so the first note finds them ready.
                 EnsureDevices(s);
                 _waveCache[slot] = s;
+                // Kick again now that the builder can see them: a kick before the
+                // line above can run too early and miss a long layer.
+                if (_emulation)
+                    foreach (var l in s)
+                        if (l != null && l.Device == null) { _builder?.Kick(); break; }
 
                 // Build a friendly multi-layer description for diagnostics.
                 if (s.Length == 1)
@@ -2129,6 +2205,7 @@ namespace WDE.PedalTracker
                 {
                     // Any property change triggers a re-snapshot on next access.
                     _waveCache.TryRemove(slot, out _);
+                    if (_emulation) { _wanted[slot] = 0; _builder?.Kick(); }
                 };
 
                 wave.PropertyChanged += handler;

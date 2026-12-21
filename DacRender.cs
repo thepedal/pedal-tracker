@@ -101,12 +101,18 @@ namespace WDE.PedalTracker
             while (done < n && v.Active && !v.DacFallback)
             {
                 int m = Math.Min(n - done, DacState.CHUNK);
-                RenderChunk(v, outL, outR, done, m, interp, in p);
-                done += m;
+                done += RenderChunk(v, outL, outR, done, m, interp, in p);
             }
+
+            // A deferred trigger fired on a layer with no device image: play
+            // the note clean from that very sample.
+            if (v.DacFallback && v.Active && done < n)
+                VoiceRender.Render(v, outL, outR, n - done, interp, p.EngineRate, 1f, done);
         }
 
-        static void RenderChunk(Voice v, float[] outL, float[] outR, int off, int m,
+        // Returns the samples rendered: fewer than m only if the voice stopped
+        // or fell back to clean playback part-way.
+        static int RenderChunk(Voice v, float[] outL, float[] outR, int off, int m,
                                 Interp interp, in DacBlock p)
         {
             var d    = v.Dac;
@@ -207,8 +213,8 @@ namespace WDE.PedalTracker
                         dev = snap.Device;
                         if (dev == null)
                         {
-                            // Layer not re-recorded yet: silent for the rest
-                            // of this block, clean from the next one.
+                            // Layer not re-recorded yet: Render() carries on
+                            // clean from this sample.
                             v.DacFallback = true;
                             curGain = 0f; tgtGain = 1f;
                             ended = i;
@@ -449,6 +455,7 @@ namespace WDE.PedalTracker
             {
                 d.NeedsReset = true;
             }
+            return ended;
         }
 
         static void Shift(float[] buf, int m)

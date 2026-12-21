@@ -495,6 +495,42 @@ namespace WDE.PedalTracker
                 getMpePattern, createNewColumn, setEvents, getEvents);
         }
 
+        /// <summary>
+        /// The wave numbers a machine's patterns use, read from its Modern
+        /// Pattern Editor.  Null if they can't be read (another editor, or an
+        /// MPE whose internals have changed).  UI thread.
+        /// </summary>
+        public static HashSet<int> WavesUsed(IMachine machine)
+        {
+            try
+            {
+                object db = ResolveOneSide(machine, "this").db;
+                var get = db.GetType().GetMethod("GetMPEPattern",
+                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance,
+                    null, new[] { typeof(IPattern) }, null);
+                if (get == null) return null;
+
+                var waves = new HashSet<int>();
+                foreach (var pattern in machine.Patterns.ToArray())
+                {
+                    object mpe = get.Invoke(db, new object[] { pattern });
+                    if (!(ReadAny(mpe, "MPEPatternColumns") is IList cols)) continue;
+                    for (int c = 0; c < cols.Count; c++)
+                    {
+                        object col = cols[c];
+                        if (!(ReadAny(col, "Parameter") is IParameter par) || par.Name != "Wave") continue;
+                        if (!(ReadAny(col, "eventList") is IList<PatternEvent> events)) continue;
+                        // The editor guards the list with this object.
+                        lock (ReadAny(col, "patternEventsLock") ?? events)
+                            for (int i = 0; i < events.Count; i++)
+                                if (events[i].Value > 0) waves.Add(events[i].Value);
+                    }
+                }
+                return waves;
+            }
+            catch { return null; }
+        }
+
         // Find one machine's editor + its MPEPatternsDB.  Throws with a
         // descriptive message if any step fails.
         static (object db, object editorMM, object editorPE, string label)

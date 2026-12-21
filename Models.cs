@@ -278,16 +278,20 @@ namespace WDE.PedalTracker
                 Drive = 0.1f, NoiseDb = -88,
             },
 
+            // Amiga rates are PAL: PAL_CLOCK / period 123, 160, 214 and 428, so a
+            // sample played at its root lands on a whole period.  (Up to 1.8.1 the
+            // first was 28867, the NTSC figure, which played 1.8 cents flat; songs
+            // saved with it snap to 28836.)
             // ── Home computers (v1.1) ─────────────────────────────────────
             new SamplerModel
             {
                 Name = "Commodore Amiga 500", Year = "1987",
-                Summary = "Paula: 4 x 8-bit, period clock up to ~28.9 kHz, 6 dB 4.9 kHz filter, LED filter",
+                Summary = "Paula: 4 x 8-bit, period clock up to ~28.8 kHz, 6 dB 4.9 kHz filter, LED filter",
                 Notes = "Each voice's rate is the PAL colour clock (3,546,895 Hz) divided by a whole period, so pitches " +
                         "sit on that grid; volume is 0-64. A fixed 6 dB/oct RC filter (~4.9 kHz) is always on and the " +
                         "LED filter adds a 12 dB/oct Butterworth at ~3.3 kHz. Hard panning puts tracks 1 and 4 left, " +
                         "2 and 3 right (repeating every four tracks). The sampler's input filter is assumed.",
-                Rates = new[] { 28867, 22168, 16574, 8287 }, DefaultRate = 16574,
+                Rates = new[] { 28836, 22168, 16574, 8287 }, DefaultRate = 16574,
                 Bits = 8, AdcRatio = 0.5, AdcPoles = 2, Mono = true,
                 Clock = V, ReconType = FilterUnit.POLE1, ReconHz = 4900,
                 PeriodClock = PAL_CLOCK, MinPeriod = 113, VolumeSteps = 64, Amiga = true,
@@ -300,7 +304,7 @@ namespace WDE.PedalTracker
                 Summary = "Paula: 4 x 8-bit, period clock, no fixed filter (brighter than the A500), LED filter",
                 Notes = "As the A500 but without the fixed 4.9 kHz filter, so the held steps and their images come " +
                         "through. The LED filter is the same 12 dB/oct ~3.3 kHz Butterworth.",
-                Rates = new[] { 28867, 22168, 16574, 8287 }, DefaultRate = 16574,
+                Rates = new[] { 28836, 22168, 16574, 8287 }, DefaultRate = 16574,
                 Bits = 8, AdcRatio = 0.5, AdcPoles = 2, Mono = true,
                 Clock = V, ReconType = FilterUnit.OFF,
                 PeriodClock = PAL_CLOCK, MinPeriod = 113, VolumeSteps = 64, Amiga = true,

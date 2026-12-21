@@ -13,11 +13,25 @@ It plays in one of two ways, chosen with the **Emulation** switch:
   back through a model of a classic sampler, an Amiga or Atari computer, or a
   budget sampling keyboard, or through a converter you set up yourself.
 
-> **Status: v1.8.1.** 1.8.0 merged Pedal Tracker DAC 1.2.0 into Pedal Tracker 1.7.3.
+> **Status: v1.8.2.** 1.8.0 merged Pedal Tracker DAC 1.2.0 into Pedal Tracker 1.7.3.
 > With Emulation off, the output is bit-identical to 1.7.3 in an offline
-> comparison. 1.8.0 has been built and played in ReBuzz; 1.8.1 has not yet.
+> comparison. Earlier 1.8 builds have been played in ReBuzz; 1.8.2 has
+> not yet.
 
 ---
+
+## What's new in 1.8.2
+
+- **Long samples are ready in time.** With Emulation on, the waves used in this
+  machine's patterns are converted in the background when a song loads, when
+  Emulation is turned on, and on Play. Before, a wave over 65,536 samples was
+  only converted when it was first played, so that note started clean.
+- **Song renders always convert first.** The recorder's Render functions run
+  faster than real time, so every wave is now converted before its note plays.
+- **No late start.** If a note still has to start clean, it starts on time. It
+  could be a few milliseconds late when it followed another note.
+- **Amiga top rate corrected to 28.84 kHz** (it was the NTSC figure, 28.87 kHz, on
+  a PAL clock, and played 1.8 cents flat). Saved songs pick up the new rate.
 
 ## What's new in 1.8.1
 
@@ -203,7 +217,7 @@ the right-click menu, or from a pattern.
 
 | Model | Year | Converter | Playback | Filters |
 |---|---|---|---|---|
-| **Commodore Amiga 500** | 1987 | 8-bit, 28.9 / 22.2 / 16.6 / 8.3 kHz | Paula: variable clock on the PAL period grid (3.546895 MHz / period, period 113 or more), 64-step volume, channels hard-panned L R R L | fixed 4.9 kHz 1-pole RC, plus the switchable 3.3 kHz 2-pole LED filter |
+| **Commodore Amiga 500** | 1987 | 8-bit, 28.8 / 22.2 / 16.6 / 8.3 kHz | Paula: variable clock on the PAL period grid (3.546895 MHz / period, period 113 or more), 64-step volume, channels hard-panned L R R L | fixed 4.9 kHz 1-pole RC, plus the switchable 3.3 kHz 2-pole LED filter |
 | **Commodore Amiga 1200** | 1992 | as the A500 | as the A500 | no fixed filter (brighter), LED filter switchable |
 | **Atari ST (YM2149)** | 1985 | the YM2149 sound chip used as a DAC, 5-20 kHz software replay | drop-sample at the replay rate | none; the sound is in the chip's logarithmic volume steps |
 | **Atari STE (DMA)** | 1989 | 8-bit stereo, 50 / 25 / 12.5 / 6.25 kHz | DMA at a fixed rate: drop-sample, or a tracker's interpolating replay | 4-pole at 40 % of the DMA rate, then a 16 kHz 2-pole |
@@ -450,8 +464,11 @@ referenced from the install folder).
 - The DAC path runs 32 samples late (0.7 ms at 48 kHz), because the
   band-limited step is linear-phase. Dry/Wet compensates internally. Against
   other machines the offset is below anything audible as timing.
-- The first note on a long wave (over 65,536 samples) starts clean while that
-  wave is re-recorded in the background, then crossfades to the machine.
+- Waves in the patterns are converted ahead of time. A long wave (over 65,536
+  samples) that is not ready yet, such as one just typed in, starts clean and
+  crossfades to the machine. This needs the Modern Pattern Editor; with another
+  editor, long waves are converted when first played. Song renders never start
+  clean.
 - When a Recording setting changes, sounding notes switch to the new image as
   soon as it is ready. The switch is a single band-limited step, not a
   crossfade.

@@ -533,6 +533,7 @@ namespace WDE.PedalTracker
     {
         readonly Func<AdcSettings>                _current;
         readonly Func<List<WaveSnapshot>>         _layers;
+        readonly Action                           _prepare;
         readonly AutoResetEvent                   _kick = new AutoResetEvent(false);
         readonly Thread                           _thread;
         volatile bool                             _stop;
@@ -540,10 +541,11 @@ namespace WDE.PedalTracker
         /// <summary>Layers waiting for (or in) a rebuild - for the GUI.</summary>
         public volatile int Pending;
 
-        public AdcBuilder(Func<AdcSettings> current, Func<List<WaveSnapshot>> layers)
+        public AdcBuilder(Func<AdcSettings> current, Func<List<WaveSnapshot>> layers, Action prepare = null)
         {
             _current = current;
             _layers  = layers;
+            _prepare = prepare;
             _thread  = new Thread(Run)
             {
                 IsBackground = true,
@@ -573,6 +575,7 @@ namespace WDE.PedalTracker
             {
                 _kick.WaitOne();
                 if (_stop) break;
+                try { _prepare?.Invoke(); } catch { }
                 try { BuildAll(); } catch { /* never let the builder die */ }
             }
         }
@@ -605,7 +608,7 @@ namespace WDE.PedalTracker
             }
         }
 
-        static bool Fresh(WaveSnapshot l, AdcSettings s)
+        internal static bool Fresh(WaveSnapshot l, AdcSettings s)
         {
             var d = l.Device;
             return d != null && s.Equals(d.Settings);
