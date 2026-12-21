@@ -98,6 +98,42 @@ namespace WDE.PedalTracker
         public int          PendingMidi;
         public int          PendingPos;     // start-of-playback frame
 
+        // ── DAC emulation state ──────────────────────────────────────────────
+        // OnDac: which path this voice is playing through right now (false =
+        // the clean renderer).  The machine moves a sounding voice from one
+        // path to the other with a short crossfade; XfLeft / XfLen count it.
+        // DacFallback: the DAC path met a layer with no device image yet, so
+        // the voice drops back to the clean path.
+        public DacState Dac = new DacState();     // swapped with the shadow voice on a crossfade
+        public bool  OnDac;
+        public bool  DacFallback;
+        public int   XfLeft, XfLen;
+
+        /// <summary>
+        /// Become a copy of another voice's playback state (not its pattern
+        /// or effect state) and take over its converter state, so this voice
+        /// can finish the old path while the original starts on the new one.
+        /// Allocation-free.
+        /// </summary>
+        public void TakeOverFrom(Voice v)
+        {
+            Snap = v.Snap;                   Active = v.Active;
+            Pos = v.Pos;                     PingPongDir = v.PingPongDir;
+            Increment = v.Increment;         BaseIncrement = v.BaseIncrement;
+            InLoop = v.InLoop;               Volume = v.Volume;
+            LastNoteMidi = v.LastNoteMidi;   CurrentMidi = v.CurrentMidi;
+            VibratoActive = v.VibratoActive; PortaActive = v.PortaActive;
+            CurrentGain = v.CurrentGain;     TargetGain = v.TargetGain;
+            HasPendingTrigger = v.HasPendingTrigger;
+            PendingSnap = v.PendingSnap;     PendingMidi = v.PendingMidi;
+            PendingPos = v.PendingPos;
+            OnDac = v.OnDac;                 DacFallback = false;
+
+            var d = Dac; Dac = v.Dac; v.Dac = d;
+            v.Dac.NeedsReset = true;
+            v.DacFallback = false;
+        }
+
         public void Reset()
         {
             PendingNote = 0;     HasNewNote   = false;
@@ -133,6 +169,10 @@ namespace WDE.PedalTracker
             HasPendingTrigger = false;
             PendingSnap = null;
             PendingMidi = 0; PendingPos = 0;
+            Dac.NeedsReset = true;
+            DacFallback = false;
+            OnDac = false;
+            XfLeft = 0; XfLen = 0;
         }
     }
 

@@ -62,6 +62,11 @@ namespace WDE.PedalTracker
         public float[] R;
         public int     PadHead;
         public int     PadTail;
+
+        // The layer as the emulated sampler holds it (ADC output).  Built
+        // once per Recording setting by AdcProcessor, published by a single
+        // reference write; null until the first build finishes.
+        public volatile DeviceSnapshot Device;
     }
 
     internal static class WavetableAccess

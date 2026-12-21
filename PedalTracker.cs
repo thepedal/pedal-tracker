@@ -1,17 +1,26 @@
-// Pedal Tracker — managed generator machine for ReBuzz.
-// A modern, .NET-based reimagining of the BTDSys Matilde tracker.
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 thepedal
 //
-// One pattern column per voice (Matilde model).  Polyphony is achieved
-// by adding tracks.  All sample bit depths and sample rates supported
-// by the ReBuzz wavetable are accepted; everything is converted to
-// 32-bit float on load and rendered through the interpolator selected
-// at the bottom of the global parameters list (or via right-click ▸
-// Interpolation Quality).
+// Pedal Tracker - managed generator machine for ReBuzz.
+//
+// A Matilde-style tracker sampler: one pattern column set per voice, all
+// wavetable bit depths and sample rates, 32-bit float throughout.
+//
+// With Emulation off (the default) every voice plays through the clean
+// renderer in Voice.cs, with the interpolator chosen by the Interpolation
+// parameter.  With Emulation on, voices play through an emulated sampler
+// converter instead, as one of the machines in Models.cs or a Custom
+// one.  Every wavetable layer is then re-recorded through a virtual ADC (rate, bits, quantiser, dither, input
+// filter, emphasis) and played back through a virtual DAC (variable or
+// fixed clock, zero-order hold drawn with band-limited steps, jitter,
+// noise, reconstruction filter, output drive).  See DacEngine.cs and
+// DacRender.cs.  Pattern columns, effect commands, multi-out, mutes and
+// Matilde import work the same either way.
 //
 // Build:
 //   dotnet build PedalTracker.csproj -c Release
 // Output:
-//   <BuzzDir>\Gear\Generators\Pedal Tracker.NET.dll
+//   <ReBuzz>\Gear\Generators\Pedal Tracker.NET.dll
 //
 // Implemented effect commands:
 //   01/02 pitch slides, 03 tone portamento, 04 vibrato,
@@ -46,12 +55,14 @@ namespace WDE.PedalTracker
     [MachineDecl(
         Name        = "Pedal Tracker",
         ShortName   = "PdlTrk",
-        Author      = "WDE",
+        Author      = "thepedal",
         MaxTracks   = MAX_VOICES,
         InputCount  = 0,
         OutputCount = MAX_VOICES + 1)]      // master + one per track
-    public class PedalTrackerMachine : IBuzzMachine, INotifyPropertyChanged
+    public class PedalTrackerMachine : IBuzzMachine, INotifyPropertyChanged, IDisposable
     {
+        internal const string Version = "1.8.0";
+
         // ── Constants ────────────────────────────────────────────────────────
         public const int MAX_VOICES = 16;        // matches Matilde's track limit
         const   int     MAX_WAVE   = 200;        // ReBuzz wavetable max slot
@@ -243,12 +254,30 @@ namespace WDE.PedalTracker
             // simplest cross-class signal; null-safe and free when
             // _pitchTraceEnabled is false.
             VoiceRender.Trace = PitchTrace;
+
+            // DAC emulation: step table, current Recording settings and the
+            // background re-recording thread.
+            Blep.Ensure();
+            _adc = MakeAdcSettings();
+            _builder = new AdcBuilder(() => _emulation ? _adc : null, CollectLayers);
+
+            for (int i = 0; i < MAX_VOICES; i++) _shadow[i] = new Voice();
         }
 
-        // ── Finalizer ────────────────────────────────────────────────────────
-        // Unhook every PropertyChanged subscription when the machine is
-        // collected.  Without this, deleting and recreating the machine
-        // repeatedly leaves dangling delegates pinning IWave instances.
+        // ── Teardown ─────────────────────────────────────────────────────────
+        // ReBuzz calls Dispose when the machine is deleted (Build notes 11.2):
+        // stop the builder thread and unhook every wave subscription.  The
+        // finalizer is a backstop for the subscriptions only.
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            try { _builder?.Dispose(); } catch { }
+            try { ClearWaveCache(); } catch { }
+            GC.SuppressFinalize(this);
+        }
+        bool _disposed;
+
         ~PedalTrackerMachine()
         {
             try { ClearWaveCache(); } catch { }
@@ -391,6 +420,397 @@ namespace WDE.PedalTracker
             ValueDescriptions = new[] { "None", "Linear", "Cubic", "B-Spline", "Sinc 16", "Sinc 32" },
             DefValue          = (int)Interp.Cubic)]
         public int InterpParam { get; set; } = (int)Interp.Cubic;
+
+        // =====================================================================
+        // Sampler emulation parameters (v1.8.0, from Pedal Tracker DAC).
+        // Appended after the 1.7.3 set, with the same names, order, ranges and
+        // meaning as in Pedal Tracker DAC, so its songs load here.  Only the
+        // Emulation default differs: off here.
+        // =====================================================================
+        //
+        // Recording / ADC parameters change how every layer is re-recorded.
+        // A change builds a new AdcSettings and kicks the background builder;
+        // notes keep playing the previous image until the new one is ready.
+        // Reconstruction / DAC parameters are read live every Work().
+
+        // ── Master switch ────────────────────────────────────────────────────
+        [ParameterDecl(
+            Name        = "Emulation",
+            Description = "Sampler emulation on/off (off = clean playback with the Interpolation setting)",
+            DefValue    = false)]
+        public bool EmulationParam
+        {
+            get => _emulation;
+            set
+            {
+                if (_emulation == value) return;
+                _emulation = value;
+                // Work() sees the change and crossfades each sounding voice.
+                if (value) _builder?.Kick();
+            }
+        }
+        volatile bool _emulation = false;
+
+        // ── Recording / ADC ──────────────────────────────────────────────────
+        [ParameterDecl(
+            Name        = "Sample Rate",
+            Description = "Sampling rate of the emulated machine in Hz",
+            MinValue    = 2000,
+            MaxValue    = 50000,
+            DefValue    = 26040)]
+        public int SampleRateParam { get => _adcRate; set { _adcRate = value; AdcChanged(); } }
+        int _adcRate = 26040;
+
+        [ParameterDecl(
+            Name        = "Bits",
+            Description = "Converter resolution in bits",
+            MinValue    = 1,
+            MaxValue    = 24,
+            DefValue    = 12)]
+        public int BitsParam { get => _adcBits; set { _adcBits = value; AdcChanged(); } }
+        int _adcBits = 12;
+
+        [ParameterDecl(
+            Name              = "Quantizer",
+            Description       = "Converter law: linear round, linear truncate, mu-law or A-law",
+            ValueDescriptions = new[] { "Round", "Truncate", "mu-law", "A-law" },
+            DefValue          = 0)]
+        public int QuantizerParam { get => _adcQuant; set { _adcQuant = value; AdcChanged(); } }
+        int _adcQuant = 0;
+
+        [ParameterDecl(
+            Name        = "Dither",
+            Description = "TPDF dither before quantising",
+            DefValue    = false)]
+        public bool DitherParam { get => _adcDither; set { _adcDither = value; AdcChanged(); } }
+        bool _adcDither = false;
+
+        [ParameterDecl(
+            Name              = "ADC Filter",
+            Description       = "Input anti-alias filter: none (aliases), soft (2-pole) or steep (8-pole)",
+            ValueDescriptions = new[] { "None", "Soft", "Steep" },
+            DefValue          = 1)]
+        public int AdcFilterParam { get => _adcFilter; set { _adcFilter = value; AdcChanged(); } }
+        int _adcFilter = 1;
+
+        // 0..96 in half-dB steps, 48 = 0 dB.  The converter clips at full scale.
+        [ParameterDecl(
+            Name        = "ADC Gain",
+            Description = "Input gain before the converter, -24..+24 dB (clips at full scale)",
+            MinValue    = 0,
+            MaxValue    = 96,
+            DefValue    = 48)]
+        public int AdcGainParam { get => _adcGain; set { _adcGain = value; AdcChanged(); } }
+        int _adcGain = 48;
+
+        [ParameterDecl(
+            Name        = "Emphasis",
+            Description = "50/15 us pre-emphasis when recording, de-emphasis on playback",
+            DefValue    = false)]
+        public bool EmphasisParam { get => _adcEmph; set { _adcEmph = value; AdcChanged(); } }
+        bool _adcEmph = false;
+
+        [ParameterDecl(
+            Name        = "Mono",
+            Description = "Sum stereo waves to mono when recording",
+            DefValue    = false)]
+        public bool MonoParam { get => _adcMono; set { _adcMono = value; AdcChanged(); } }
+        bool _adcMono = false;
+
+        // ── Reconstruction / DAC ─────────────────────────────────────────────
+        [ParameterDecl(
+            Name              = "Clock",
+            Description       = "DAC clock: variable (pitch sets the clock), fixed drop-sample, or fixed linear",
+            ValueDescriptions = new[] { "Variable", "Fixed Drop", "Fixed Linear", "Fixed Hermite" },
+            DefValue          = 0)]
+        public int ClockParam { get; set; } = 0;
+
+        [ParameterDecl(
+            Name        = "Jitter",
+            Description = "DAC clock jitter",
+            MinValue    = 0,
+            MaxValue    = 100,
+            DefValue    = 0)]
+        public int JitterParam { get; set; } = 0;
+
+        [ParameterDecl(
+            Name              = "Recon Filter",
+            Description       = "Reconstruction filter after the DAC",
+            ValueDescriptions = new[] { "Off", "6 dB", "12 dB", "24 dB" },
+            DefValue          = 2)]
+        public int ReconFilterParam { get; set; } = 2;
+
+        [ParameterDecl(
+            Name        = "Cutoff",
+            Description = "Reconstruction filter cutoff, % of the clock's Nyquist",
+            MinValue    = 10,
+            MaxValue    = 150,
+            DefValue    = 90)]
+        public int CutoffParam { get; set; } = 90;
+
+        [ParameterDecl(
+            Name        = "Resonance",
+            Description = "Reconstruction filter resonance (12 and 24 dB)",
+            MinValue    = 0,
+            MaxValue    = 100,
+            DefValue    = 0)]
+        public int ResonanceParam { get; set; } = 0;
+
+        [ParameterDecl(
+            Name        = "Track",
+            Description = "Cutoff follows the voice clock (variable clock only)",
+            DefValue    = true)]
+        public bool TrackParam { get; set; } = true;
+
+        [ParameterDecl(
+            Name        = "Drive",
+            Description = "Output stage saturation",
+            MinValue    = 0,
+            MaxValue    = 100,
+            DefValue    = 0)]
+        public int DriveParam { get; set; } = 0;
+
+        [ParameterDecl(
+            Name        = "DAC Noise",
+            Description = "Converter noise floor (0 = off, 100 = -40 dB)",
+            MinValue    = 0,
+            MaxValue    = 100,
+            DefValue    = 0)]
+        public int NoiseParam { get; set; } = 0;
+
+        [ParameterDecl(
+            Name        = "DAC Level",
+            Description = "Level after the DAC stage, -24..+24 dB",
+            MinValue    = 0,
+            MaxValue    = 96,
+            DefValue    = 48)]
+        public int DacLevelParam { get; set; } = 48;
+
+        [ParameterDecl(
+            Name        = "Dry/Wet",
+            Description = "Mix of clean playback and the emulated converter",
+            MinValue    = 0,
+            MaxValue    = 100,
+            DefValue    = 100)]
+        public int DryWetParam { get; set; } = 100;
+
+        // =====================================================================
+        // Machine models (appended in v1.1)
+        // =====================================================================
+        // Model picks one of the classic samplers in Models.cs; its converter
+        // and output chain replace the Recording / Reconstruction settings
+        // above, which then only apply to the Custom model.  The character
+        // controls below adjust whichever machine is chosen.  DAC Level and
+        // Dry/Wet apply to every model.
+
+        [ParameterDecl(
+            Name        = "Model",
+            Description = "Sampler model (Custom = the Recording/Reconstruction settings above)",
+            ValueDescriptions = new[] { "Custom", "Akai S900", "Akai S950", "Akai S1000", "Akai S3000",
+                                        "E-mu SP-1200", "E-mu Emax", "E-mu Emax II", "E-mu Emulator III",
+                                        "Akai MPC60", "Akai MPC3000", "Ensoniq EPS", "Ensoniq ASR-10",
+                                        "Roland S-550", "Roland S-760", "Casio FZ-1",
+                                        "Commodore Amiga 500", "Commodore Amiga 1200", "Atari ST (YM2149)", "Atari STE (DMA)",
+                                        "Casio SK-1 / SK-8", "Yamaha VSS-30", "Ensoniq Mirage", "Akai S01",
+                                        "Boss SP-202 Dr. Sample" },
+            DefValue    = Models.DEFAULT)]
+        public int ModelParam
+        {
+            get => _model;
+            set
+            {
+                if (_model == value) return;
+                _model = value;
+                foreach (var v in _voices) v.Dac.NeedsReset = true;
+                AdcChanged();
+            }
+        }
+        int _model = Models.DEFAULT;
+
+        // 0 = the model's default rate; otherwise snapped to the model's rates.
+        [ParameterDecl(
+            Name        = "Rate",
+            Description = "Sample rate within the model (0 = the model's default)",
+            MinValue    = 0,
+            MaxValue    = 52100,
+            DefValue    = 0)]
+        public int RateParam { get => _modelRate; set { _modelRate = value; AdcChanged(); } }
+        int _modelRate = 0;
+
+        [ParameterDecl(
+            Name        = "Tone",
+            Description = "The machine's filter, +-2 octaves around its own setting (100 = as the machine)",
+            MinValue    = 0,
+            MaxValue    = 200,
+            DefValue    = 100)]
+        public int ToneParam { get; set; } = 100;
+
+        [ParameterDecl(
+            Name        = "Reso",
+            Description = "Extra resonance on machines with a resonant filter",
+            MinValue    = 0,
+            MaxValue    = 100,
+            DefValue    = 0)]
+        public int ResoParam { get; set; } = 0;
+
+        [ParameterDecl(
+            Name        = "Grit",
+            Description = "Hotter into the converter (up to +9 dB) and harder output stage",
+            MinValue    = 0,
+            MaxValue    = 100,
+            DefValue    = 0)]
+        public int GritParam { get => _grit; set { _grit = value; AdcChanged(); } }
+        int _grit = 0;
+
+        [ParameterDecl(
+            Name        = "Age",
+            Description = "Worn hardware: more hiss and clock jitter",
+            MinValue    = 0,
+            MaxValue    = 100,
+            DefValue    = 0)]
+        public int AgeParam { get; set; } = 0;
+
+        [ParameterDecl(
+            Name        = "Variant",
+            Description = "Model-specific option (SP-1200 filters, EPS/ASR-10 engine rate, FZ-1, STE and SP-202 interpolation, Amiga LED filter and panning, ST replay table, SK filter mod, VSS-30 fuzz, Mirage scan rate)",
+            MinValue    = 0,
+            MaxValue    = 3,
+            DefValue    = 0)]
+        public int VariantParam { get => _variant; set { _variant = value; AdcChanged(); } }
+        int _variant = 0;
+
+        [ParameterDecl(
+            Name        = "Stereo",
+            Description = "Keep stereo waves stereo on machines that sampled in mono",
+            DefValue    = false)]
+        public bool StereoParam { get => _stereo; set { _stereo = value; AdcChanged(); } }
+        bool _stereo = false;
+
+        internal SamplerModel CurrentModel => Models.Get(_model);
+        internal bool IsCustom => _model == Models.CUSTOM;
+
+        // ── Emulation plumbing ───────────────────────────────────────────────
+        volatile AdcSettings _adc;
+        readonly AdcBuilder _builder;
+        double _clockPhase;                     // shared fixed DAC clock
+
+        // Output peak for the GUI meter (normalised, written by Work()).
+        internal volatile float MeterL, MeterR;
+
+        internal AdcSettings CurrentAdc => _adc;
+        internal int AdcPending => _builder?.Pending ?? 0;
+
+        AdcSettings MakeAdcSettings() => _model != Models.CUSTOM
+            ? Models.MakeAdc(Models.Get(_model), _modelRate, _grit, _stereo, _variant)
+            : new AdcSettings(
+            SampleRate: _adcRate,
+            Bits:       _adcBits,
+            Quantizer:  _adcQuant,
+            Dither:     _adcDither,
+            Filter:     _adcFilter,
+            GainDb:     (_adcGain - 48) * 0.5f,
+            Emphasis:   _adcEmph,
+            Mono:       _adcMono);
+
+        void AdcChanged()
+        {
+            var s = MakeAdcSettings();
+            if (s.Equals(_adc)) return;
+            _adc = s;
+            if (_emulation) _builder?.Kick();
+        }
+
+        // Every cached layer, for the builder thread.
+        List<WaveSnapshot> CollectLayers()
+        {
+            var list = new List<WaveSnapshot>();
+            foreach (var kv in _waveCache)
+                if (kv.Value != null)
+                    foreach (var l in kv.Value)
+                        if (l != null) list.Add(l);
+            return list;
+        }
+
+        // Short layers are re-recorded on the spot so the very first note
+        // already plays through the DAC; long ones go to the builder thread
+        // (their first note plays clean while it works).
+        const int SYNC_BUILD_MAX = 65536;
+
+        void EnsureDevices(WaveSnapshot[] layers)
+        {
+            if (layers == null || !_emulation) return;
+            var s = _adc;
+            bool kick = false;
+            foreach (var l in layers)
+            {
+                if (l == null) continue;
+                var dev = l.Device;
+                if (dev != null && s.Equals(dev.Settings)) continue;
+                if (dev == null && l.Length <= SYNC_BUILD_MAX)
+                {
+                    var built = AdcProcessor.Build(l, s, () => false);
+                    if (built != null) { l.Device = built; continue; }
+                }
+                kick = true;
+            }
+            if (kick) _builder?.Kick();
+        }
+
+        static float DbParam(int v) => (float)Math.Pow(10.0, (v - 48) * 0.5 / 20.0);
+        internal static double NoiseDb(int v) => -110.0 + 0.7 * v;
+
+        // Build the per-block Reconstruction settings for the voices.
+        // What the voices are given right now (for the panel's scope and
+        // read-outs; does not move the shared clock).
+        internal DacBlock DescribeBlock() => MakeDacBlock(0, false);
+
+        DacBlock MakeDacBlock(int n, bool advance = true)
+        {
+            var s = _adc;
+            int devRate = s?.SampleRate ?? _adcRate;
+            var b = new DacBlock
+            {
+                ClockPhase = _clockPhase,
+                DevRate    = devRate,
+                DeEmphasis = s != null && s.Emphasis,
+                DeEmph     = BiquadCoef.Shelf(15e-6, 50e-6, _engineRate),
+                DcR        = (float)(1.0 - 2.0 * Math.PI * 10.0 / _engineRate),
+                Level      = DbParam(DacLevelParam),
+                Wet        = DryWetParam / 100f,
+                EngineRate = _engineRate,
+            };
+
+            if (_model != Models.CUSTOM)
+            {
+                Models.Apply(ref b, Models.Get(_model), devRate, ToneParam, ResoParam, _grit, AgeParam,
+                             VariantParam, _engineRate);
+            }
+            else
+            {
+                float jit = JitterParam / 100f;
+                int filt = Math.Clamp(ReconFilterParam, 0, 3);
+                b.Clock       = Math.Clamp(ClockParam, 0, 3);
+                b.FixedClock  = devRate;
+                b.ClockInc    = devRate / _engineRate;
+                b.Jitter      = jit * jit;
+                b.ReconType   = filt == 0 ? FilterUnit.OFF : filt == 1 ? FilterUnit.POLE1
+                              : filt == 2 ? FilterUnit.POLE2 : FilterUnit.POLE4;
+                b.ReconCutoff = CutoffParam / 100f;
+                b.ReconRes    = ResonanceParam / 100f;
+                b.ReconTrack  = TrackParam;
+                b.VoiceType   = FilterUnit.OFF;
+                b.Drive       = DriveParam / 100f;
+                b.Noise       = NoiseParam <= 0 ? 0f : (float)Math.Pow(10.0, NoiseDb(NoiseParam) / 20.0);
+            }
+
+            // Advance the shared fixed clock for the next block.
+            if (advance)
+            {
+                double ph = _clockPhase + n * b.ClockInc;
+                _clockPhase = ph - Math.Floor(ph);
+            }
+            return b;
+        }
 
         // =====================================================================
         // Track parameters (one set per voice / pattern column)
@@ -597,6 +1017,46 @@ namespace WDE.PedalTracker
                     if (value >= 0 && value < Interpolation.InterpNames.Length)
                         return Interpolation.InterpNames[value];
                     return null;
+
+                case "Sample Rate":
+                    return string.Format("{0} Hz", value);
+                case "Bits":
+                    return value == 1 ? "1 bit" : value + " bits";
+                case "ADC Gain":
+                case "DAC Level":
+                    return string.Format("{0:+0.0;-0.0;0.0} dB", (value - 48) * 0.5);
+                case "Jitter":
+                case "Drive":
+                case "Resonance":
+                    return value + " %";
+                case "Cutoff":
+                    return value + " % of Nyquist";
+                case "DAC Noise":
+                    return value == 0 ? "off" : string.Format("{0:0} dB", NoiseDb(value));
+                case "Model":
+                    return value >= 0 && value < Models.Names.Length ? Models.Names[value] : null;
+                case "Rate":
+                {
+                    var m = CurrentModel;
+                    if (_model == Models.CUSTOM) return value == 0 ? "(Custom uses Sample Rate)" : value + " Hz";
+                    int r = m.SnapRate(value);
+                    return (value == 0 ? "default " : "") + m.RateText(r);
+                }
+                case "Tone":
+                    return value == 100 ? "as the machine" : string.Format("{0:+0.00;-0.00} oct", (value - 100) / 50.0);
+                case "Reso":
+                    return CurrentModel.Resonant || _model == Models.CUSTOM ? value + " %" : value + " % (no resonance on this model)";
+                case "Grit":
+                case "Age":
+                    return value + " %";
+                case "Variant":
+                {
+                    var vs = CurrentModel.Variants;
+                    if (vs.Length == 0) return "(none for this model)";
+                    return vs[Math.Clamp(value, 0, vs.Length - 1)];
+                }
+                case "Dry/Wet":
+                    return value == 100 ? "100 % wet" : value == 0 ? "dry (clean)" : value + " % wet";
             }
 
             // Note column and anything else we haven't customized — fall back to
@@ -726,6 +1186,12 @@ namespace WDE.PedalTracker
             }
 
             bool anyActive = false;
+            bool emulate = _emulation;
+            // Voices still fading out of the DAC path need its settings too.
+            bool needDac = emulate;
+            for (int t = 0; !needDac && t < MAX_VOICES; t++)
+                needDac = _voices[t].Active && (_voices[t].OnDac || (_voices[t].XfLeft > 0 && _shadow[t].OnDac));
+            DacBlock dac = needDac ? MakeDacBlock(n) : default;
             for (int t = 0; t < MAX_VOICES; t++)
             {
                 var v = _voices[t];
@@ -733,7 +1199,7 @@ namespace WDE.PedalTracker
                 anyActive = true;
                 // Render with master=1.0; we apply MasterParam later to
                 // out 0 only.  Track-level Volume column already in v.Volume.
-                VoiceRender.Render(v, tL[t], tR[t], n, interp, _engineRate, 1f);
+                RenderVoice(t, v, tL[t], tR[t], n, interp, emulate, in dac);
             }
 
             // ── Master mute fade trajectory for this block ───────────────────
@@ -777,6 +1243,7 @@ namespace WDE.PedalTracker
 
             // Out 0 — summed master with master gain * master mute fade.
             // Each track inside the sum is gated by its own per-track fade.
+            float peakL = 0f, peakR = 0f;
             if (outCount > 0 && output[0] != null)
             {
                 var dst = output[0];
@@ -792,10 +1259,19 @@ namespace WDE.PedalTracker
                         l += tL[t][i] * tg;
                         r += tR[t][i] * tg;
                     }
-                    dst[i].L = l * master * mg * OUT_SCALE;
-                    dst[i].R = r * master * mg * OUT_SCALE;
+                    l = l * master * mg;
+                    r = r * master * mg;
+                    float al = l < 0f ? -l : l, ar = r < 0f ? -r : r;
+                    if (al > peakL) peakL = al;
+                    if (ar > peakR) peakR = ar;
+                    dst[i].L = l * OUT_SCALE;
+                    dst[i].R = r * OUT_SCALE;
                 }
             }
+            // GUI meter: hold the larger of the new peak and the decayed old one.
+            float decay = (float)System.Math.Exp(-n / (0.3 * _engineRate));
+            MeterL = System.Math.Max(peakL, MeterL * decay);
+            MeterR = System.Math.Max(peakR, MeterR * decay);
 
             // Outs 1..N — per-track dry (no master gain), gated by both the
             // track's own mute and the master mute.
@@ -830,6 +1306,66 @@ namespace WDE.PedalTracker
             // Also report inactive when fully muted, so downstream effects
             // can skip their own work.
             return anyActive && _muteGain > 1e-4f;
+        }
+
+        // ── Clean / emulated path per voice ──────────────────────────────────
+        // A voice belongs on the DAC path when Emulation is on and its layer has
+        // a device image.  When that answer changes under a sounding voice
+        // (Emulation switched, or a long wave's re-recording finished), the
+        // voice starts on the new path and a shadow copy of it finishes the
+        // old one, crossfaded over XFADE_SECONDS so nothing clicks.
+        const double XFADE_SECONDS = 0.010;
+        readonly Voice[] _shadow = new Voice[MAX_VOICES];
+        readonly float[] _xfL = new float[SCRATCH_LEN];
+        readonly float[] _xfR = new float[SCRATCH_LEN];
+
+        void RenderVoice(int t, Voice v, float[] L, float[] R, int n, Interp interp, bool emulate, in DacBlock dac)
+        {
+            // The DAC path met a layer with no image, at a retrigger (gain is
+            // zero there): carry on clean, no crossfade needed.
+            if (v.OnDac && v.DacFallback) { v.OnDac = false; v.DacFallback = false; }
+
+            bool want = emulate && v.Snap != null && v.Snap.Device != null;
+            if (want != v.OnDac && v.XfLeft <= 0)
+            {
+                _shadow[t].TakeOverFrom(v);
+                v.OnDac  = want;
+                v.XfLen  = v.XfLeft = System.Math.Max(64, (int)(XFADE_SECONDS * _engineRate));
+            }
+
+            RenderPath(t, v, L, R, n, interp, in dac);
+            if (v.XfLeft <= 0) return;
+
+            float[] sL = _xfL, sR = _xfR;
+            if (n > SCRATCH_LEN) { sL = new float[n]; sR = new float[n]; }     // never in practice
+            else { Array.Clear(sL, 0, n); Array.Clear(sR, 0, n); }
+            var s = _shadow[t];
+            if (s.Active) RenderPath(t, s, sL, sR, n, interp, in dac);
+
+            float inv = 1f / v.XfLen;
+            for (int i = 0; i < n; i++)
+            {
+                float old = (v.XfLeft - i) * inv;
+                if (old <= 0f) break;                       // the rest is all new path
+                L[i] += (sL[i] - L[i]) * old;
+                R[i] += (sR[i] - R[i]) * old;
+            }
+            v.XfLeft -= n;
+            if (v.XfLeft <= 0) { v.XfLeft = 0; s.Active = false; s.Snap = null; s.PendingSnap = null; }
+        }
+
+        void RenderPath(int t, Voice v, float[] L, float[] R, int n, Interp interp, in DacBlock dac)
+        {
+            if (!v.OnDac)
+                VoiceRender.Render(v, L, R, n, interp, _engineRate, 1f);
+            else if (Models.HasPerTrack(_model, _variant))
+            {
+                var tb = dac;
+                Models.ApplyTrack(ref tb, _model, _variant, t, ToneParam, ResoParam);
+                DacRender.Render(v, L, R, n, interp, in tb);
+            }
+            else
+                DacRender.Render(v, L, R, n, interp, in dac);
         }
 
         // Advance a fade gain toward its target by one Work block's worth.
@@ -1021,6 +1557,10 @@ namespace WDE.PedalTracker
 
             double newIncrement = VoiceRender.IncrementFor(midi, snap, _engineRate);
 
+            // Make sure the layer has a device image (built now if short,
+            // queued if long; a stale one from older settings is fine).
+            if (_emulation && snap.Device == null) EnsureDevices(layers);
+
             // ── 0EDx note-delay intercept ─────────────────────────────────────
             // Defer the trigger by x ticks.  We schedule via NoteDelaySamples,
             // which Work() decrements every buffer; when it reaches zero the
@@ -1107,6 +1647,10 @@ namespace WDE.PedalTracker
             v.TargetGain    = 1f;
             v.HasPendingTrigger = false;
             v.PendingSnap   = null;
+            v.Dac.NeedsReset = true;
+            v.DacFallback   = false;
+            v.OnDac         = _emulation && snap.Device != null;   // silent here, so no crossfade
+            v.XfLeft        = 0;
             PitchTrace($"TRIGimm t={Array.IndexOf(_voices, v)} midi={midi} inc={newIncrement:F4}");
 
             // Reset any in-flight portamento on a fresh trigger (sliding to a
@@ -1521,6 +2065,9 @@ namespace WDE.PedalTracker
             s = WavetableAccess.SnapAll(Buzz, slot);
             if (s != null && s.Length > 0)
             {
+                // Re-record the layers into the emulated machine before the
+                // snapshot is published, so the first note finds them ready.
+                EnsureDevices(s);
                 _waveCache[slot] = s;
 
                 // Build a friendly multi-layer description for diagnostics.
@@ -1776,6 +2323,14 @@ namespace WDE.PedalTracker
             {
                 var items = new List<IMenuItem>();
 
+                items.Add(new MenuEntry(200, "About...", ShowAbout));
+                items.Add(new MenuEntry(202, "Sampler Emulation (" + CurrentModel.Name + ")",
+                    () => WritebackParameter("Emulation", _emulation ? 0 : 1))
+                {
+                    IsCheckable = true,
+                    IsChecked   = _emulation,
+                });
+                items.Add(new MenuEntry(201, "Re-record all waves (rebuild ADC images)", RebuildDevices));
                 items.Add(new MenuEntry(0, "Diagnostics...",         ShowDiagnostics));
                 items.Add(new MenuEntry(1, "Inspect wavetable API",  ShowApiInspection));
                 items.Add(new MenuEntry(2,
@@ -1791,18 +2346,23 @@ namespace WDE.PedalTracker
                     () => { ClearWaveCache();
                             Buzz?.DCWriteLine("[PedalTracker] wave cache cleared"); }));
 
-                // ── Import-from-Matilde entries ──────────────────────────────
-                // One entry per Matilde Tracker instance currently in the song.
-                // Selecting one wipes this Pedal Tracker's patterns and replaces
-                // them with translated copies of the chosen Matilde's patterns.
+                // ── Import entries ───────────────────────────────────────────
+                // One entry per Matilde Tracker or Pedal Tracker instance in
+                // the song (Pedal Tracker columns map by identity, so moving
+                // a part over from another one, or from Pedal Tracker DAC, is one click).  Selecting one
+                // wipes this machine's patterns and replaces them with copies.
                 int matildeId = 50;
                 try
                 {
+                    var self = host?.Machine;
                     var matildes = Buzz?.Song?.Machines
                         ?.Where(m => m != null
+                                  && !ReferenceEquals(m, self)
                                   && m.DLL?.Name != null
-                                  && m.DLL.Name.IndexOf("Matilde",
-                                        StringComparison.OrdinalIgnoreCase) >= 0)
+                                  && (m.DLL.Name.IndexOf("Matilde",
+                                        StringComparison.OrdinalIgnoreCase) >= 0
+                                   || m.DLL.Name.IndexOf("Pedal Tracker",
+                                        StringComparison.OrdinalIgnoreCase) >= 0))
                         ?.ToList();
 
                     if (matildes != null && matildes.Count > 0)
@@ -1839,13 +2399,52 @@ namespace WDE.PedalTracker
             }
         }
 
+        void ShowAbout()
+        {
+            try
+            {
+                System.Windows.MessageBox.Show(
+                    $"Pedal Tracker   v{Version}\n\n" +
+                    "A Matilde-style tracker sampler for ReBuzz. It plays its waves clean, " +
+                    "with interpolation up to a 32-point sinc, or with Emulation on through " +
+                    "models of classic samplers, the Amiga and Atari computers, and budget " +
+                    "sampling keyboards.\n\n" +
+                    "Author: thepedal\n" +
+                    "github.com/thepedal/pedal-tracker\n" +
+                    "GPL-3.0-or-later\n\n" +
+                    "Akai, MPC, E-mu, Emulator, Emax, SP-1200, Ensoniq, EPS, ASR-10, Mirage, " +
+                    "Roland, Boss, Dr. Sample, Casio, Yamaha, PortaSound, Commodore, Amiga and Atari, " +
+                    "and the model names used here, are trademarks of " +
+                    "their respective owners. This project is independent and is not " +
+                    "affiliated with, authorised by, or endorsed by any of them. The names " +
+                    "are used only to describe the hardware each model emulates.",
+                    "About Pedal Tracker");
+            }
+            catch { }
+        }
+
+        // Throw away every device image and re-record from the snapshots.
+        void RebuildDevices()
+        {
+            foreach (var kv in _waveCache)
+                if (kv.Value != null)
+                    foreach (var l in kv.Value)
+                        if (l != null) l.Device = null;
+            if (_emulation) _builder?.Kick();
+            try { Buzz?.DCWriteLine(_emulation ? "[PedalTracker] re-recording all cached waves"
+                                               : "[PedalTracker] recorded images dropped; Emulation is off"); } catch { }
+        }
+
         // Dump everything we know about the current state to the debug
         // console.  Open it in ReBuzz via the Debug Console menu / command.
         void ShowDiagnostics()
         {
             var sb = new System.Text.StringBuilder();
-            sb.AppendLine("=== Pedal Tracker diagnostics ===");
+            sb.AppendLine($"=== Pedal Tracker v{Version} diagnostics ===");
             sb.AppendFormat("Engine sample rate     : {0} Hz\n", (int)_engineRate);
+            sb.AppendFormat("Emulation              : {0}\n", _emulation ? "on" : "off (clean)");
+            sb.AppendFormat("ADC settings           : {0}\n", _adc);
+            sb.AppendFormat("ADC rebuilds pending   : {0}\n", AdcPending);
             sb.AppendFormat("Work() calls           : {0}\n",   _workCalls);
             sb.AppendFormat("Active-render Work()s  : {0}\n",   _activeRenders);
             sb.AppendFormat("SetNote calls received : {0}\n",   _setNoteCalls);
@@ -1871,6 +2470,11 @@ namespace WDE.PedalTracker
                                     i, s.ChannelCount, s.SampleRate,
                                     s.Length, s.RootNote, s.LoopStart, s.LoopEnd,
                                     s.Looped ? (s.PingPong ? "(ping-pong)" : "(forward)") : "");
+                    var dv = s.Device;
+                    sb.AppendFormat("               device: {0}\n", dv == null ? "(not built)"
+                        : string.Format("{0} Hz, {1} samples, {2}{3}", dv.Rate, dv.Length,
+                              dv.IsMono ? "mono" : "stereo",
+                              dv.Settings.Equals(_adc) ? "" : " (stale, rebuilding)"));
                 }
             }
             sb.AppendLine("Voice state:");

@@ -1,51 +1,62 @@
 # Pedal Tracker
 
-A managed **generator** machine for [ReBuzz](https://github.com/wasteddesign/ReBuzz),
-inspired by the BTDSys [Matilde Tracker](https://github.com/Buzztrax/buzzmachines/tree/master/Matilde).
+A managed **generator** for [ReBuzz](https://github.com/wasteddesign/ReBuzz),
+inspired by the BTDSys [Matilde Tracker](https://github.com/Buzztrax/buzzmachines/tree/master/Matilde):
+pattern-driven sample playback with two effect columns per track, a separate
+output per track, and every bit depth and sample rate the wavetable can hold.
 
-A modern, .NET-based reimagining of the classic Buzz tracker: pattern-driven
-sample playback with per-track effect commands, supporting **all bit depths
-and sample rates** the ReBuzz wavetable can hold, with high-quality
-interpolation up to a 32-tap polyphase windowed sinc.
+It plays in one of two ways, chosen with the **Emulation** switch:
 
-> **Status: v1.7.3** — production build.  Compatible with ReBuzz 1827
-> (and earlier builds).  Fixes a regression where multi-out trackers
-> played only one track on ReBuzz 1827: the engine changed the private
-> type of its parameter `pvalues` field from a dictionary to an array,
-> which silently broke the reflection-based multi-track note recovery.
-> The recovery now detects the field shape at runtime and works on
-> both old and new builds.  Master `Mute` parameter and 16 per-track
-> mute switches fade audio output via `Mute Inertia` while the machine
-> renders continuously — voice state stays alive across mute toggles,
-> so peer-controlled swap workflows (multiple trackers playing
-> identical patterns alternating mute) stay perfectly in phase with
-> the song.  The standard ReBuzz UI mute button on the machine still
-> engages the host bypass for hard-mute kill — distinct tool from the
-> parameter.  Other features: multi-output per track, Matilde Tracker
-> pattern import, two effect columns per track, verified
-> Matilde-compatible semantics for volume curve and `09xx` sample
-> offset, dropped-setter recovery via raw `pvalues` polling, six
-> interpolation modes, anti-click voice handling, multisample-aware
-> layer selection, transport-stop fade-out, and live wavetable
-> invalidation.
+- **Emulation off (default): clean.** High-fidelity playback with
+  interpolation up to a 32-point windowed sinc.
+- **Emulation on: through a machine.** Every wave is re-recorded and played
+  back through a model of a classic sampler, an Amiga or Atari computer, or a
+  budget sampling keyboard, or through a converter you set up yourself.
+
+> **Status: v1.8.0.** Merges Pedal Tracker DAC 1.2.0 into Pedal Tracker 1.7.3.
+> With Emulation off, the output is bit-identical to 1.7.3 in an offline
+> comparison. This version has not been run in ReBuzz yet.
 
 ---
 
-## Why managed?
+## What's new in 1.8.0
 
-Matilde is a 32-bit native Buzz machine and runs fine in ReBuzz via the native
-machine bridge. Pedal Tracker is a from-scratch managed reimplementation in
-C#/.NET, which buys us:
+- **Sampler emulation**, from Pedal Tracker DAC 1.2.0: 24 machine models, the
+  Custom converter, the panel and 53 presets. It is off by default, so
+  existing Pedal Tracker songs sound as they did.
+- **Emulation can be switched while notes sound.** Each voice crossfades over
+  10 ms, so you can automate the switch from a pattern.
+- **Nothing extra runs while it is off.** The background recording thread
+  starts the first time Emulation is turned on.
+- **A long wave joins the emulation mid-note.** The first note on a wave over
+  65,536 samples starts clean, then crossfades to the machine as soon as the
+  wave has been re-recorded. In Pedal Tracker DAC it stayed clean to its end.
+- **The Amiga 500 and 1200 models no longer saturate by themselves.** The real
+  output stage doesn't. Grit still adds saturation. Songs that use these two
+  models sound a little cleaner than in Pedal Tracker DAC.
+- **Double-click now opens the panel.** The parameter window is on the
+  right-click menu (**Parameters**).
+- The licence is now GPL-3.0-or-later.
 
-- Full 64-bit operation, no IPC bridge.
-- 32-bit float audio path throughout (ReBuzz's internal format), so 24-bit
-  source samples are *exactly* preserved.
-- Trivial build & deploy (single DLL drop into `Gear\Generators`).
-- All the audio-thread-safety patterns documented in
-  `ReBuzz_ManagedMachine_Notes.md` (no allocations on hot path, multi-track
-  note workaround for §14, atomic snapshot-based wave access).
+### Opening older songs
+
+- **Pedal Tracker songs** open with Emulation off. This version has more global
+  parameters than 1.7.3, so use **ReBuzz build 1850 or later**. Earlier builds
+  can put pattern columns on the wrong parameter, or fail to load the song.
+- **Pedal Tracker DAC songs** can be moved over with
+  `tools/convert_dac_song.py`. It writes a copy of each `.bmxml` song that uses
+  Pedal Tracker instead, and leaves the original alone:
+
+  ```powershell
+  python tools\convert_dac_song.py "C:\Songs\My Song.bmxml"
+  ```
+
+  Save a `.bmx` song as `.bmxml` first. Pedal Tracker DAC can stay installed
+  next to this machine.
 
 ---
+
+# Tracker
 
 ## Pattern columns (per track)
 
@@ -66,76 +77,6 @@ continuous-state effect (two `04`s) the second-column settings win. If both
 columns apply pitch deltas (e.g. `01` and `02`) they accumulate on `CurrentMidi`
 additively. Portamento and vibrato auto-cancel only when the relevant command
 is missing from *both* columns.
-
-## Global parameters
-
-| Parameter | Range | Default | Notes |
-|---|---|---|---|
-| **Master** | 0 … FFFE | 8000 = unity | master output gain |
-| **Interpolation** | None / Linear / Cubic / B-Spline / Sinc 16 / Sinc 32 | Cubic | also available via right-click menu |
-
-## Right-click menu
-
-- **Reset all voices** — silences every track.
-- **Reload wavetable** — clears the internal sample cache; useful after
-  editing a wave in the wavetable UI.
-- **Interpolation: …** — six choices, identical to the global parameter.
-
----
-
-## Interpolation quality
-
-| Mode | Taps | Cost (rel.) | Best for |
-|---|---|---|---|
-| **None** | 1 | 1× | Chiptune / glitch / SID-style |
-| **Linear** | 2 | 2× | Drums / general-purpose at engine SR ≈ source SR |
-| **Cubic** *(default)* | 4 | 4× | Catmull-Rom; great all-rounder |
-| **B-Spline** | 4 | 4× | Smoother, slightly low-pass — good for pads |
-| **Sinc 16** | 16 | 16× | Polyphase windowed sinc, Blackman-Harris — high quality |
-| **Sinc 32** | 32 | 32× | Mastering quality, near-ideal anti-aliasing |
-
-The two sinc filterbanks are precomputed at construction (4096 fractional
-phases × N taps) so playback is a fixed dot-product per output sample with
-no transcendental calls on the audio thread.
-
-### Why this is "best possible"
-
-A 32-tap windowed sinc with a Blackman-Harris window yields about 92 dB of
-sidelobe rejection and a flat passband to ~95% of Nyquist. Stop-band aliasing
-products lie below the noise floor of any 16-bit mix, so for practical purposes
-this is the upper limit of what real-time sample playback can deliver. Going
-to 64 or 128 taps gives diminishing returns audible only in null tests.
-
----
-
-## Sample bit depth & sample rate handling
-
-ReBuzz's wavetable can hold any bit depth from 8-bit through 32-bit float at
-any sample rate from a few kHz up into the hundreds. Pedal Tracker's load
-path (`Wavetable.cs`) tries the following access strategies in order:
-
-1. **`GetDataAsFloat(channel)`** — preferred, used when the layer exposes a
-   pre-converted float buffer.
-2. **`GetDataAsShort(channel)`** — 16-bit PCM (the historical Buzz default).
-3. **`GetDataAsInt(channel)` / `GetDataAs24(channel)`** — 24-bit / 32-bit
-   integer, normalised by 2³¹ so 24-bit precision is preserved.
-4. **Indexed accessor** as a last-resort fallback.
-
-All paths produce a single `WaveSnapshot` holding two normalised `float[]`
-buffers (mono samples are duplicated into both channels). The audio thread
-never sees the original storage format — bit-depth handling happens once
-on load.
-
-Sample-rate conversion is just the increment math:
-
-```
-increment = (sourceRate / engineRate) * 2^((midiNote - rootNote) / 12)
-```
-
-So a 96 kHz source on a 48 kHz engine (or vice versa) is handled by exactly
-the same code path as ordinary pitch shifting.
-
----
 
 ## Effect commands
 
@@ -192,61 +133,392 @@ not just at row boundaries. Note delay reuses the same anti-click envelope
 as a normal trigger, so a delayed note on top of a still-sustaining voice
 remains click-free.
 
-Open Matilde's `mi.cpp` for the canonical reference behaviour.
+## Outputs, mutes and import
+
+- **Outputs:** Master, plus one stereo output per track (Track 1 ... 16). Master
+  volume only affects the Master output.
+- **Mutes:** *Mute* and *Mute Track 1-16* fade over *Mute Inertia* while the
+  machine keeps running, so muted trackers stay in time.
+- **Import:** the right-click menu can copy the patterns of a Matilde Tracker,
+  Pedal Tracker or Pedal Tracker DAC in the song. This replaces the patterns in
+  this machine.
+
+## Clean playback: interpolation
+
+| Mode | Taps | Cost (rel.) | Best for |
+|---|---|---|---|
+| **None** | 1 | 1× | Chiptune / glitch / SID-style |
+| **Linear** | 2 | 2× | Drums / general-purpose at engine SR ≈ source SR |
+| **Cubic** *(default)* | 4 | 4× | Catmull-Rom; great all-rounder |
+| **B-Spline** | 4 | 4× | Smoother, slightly low-pass — good for pads |
+| **Sinc 16** | 16 | 16× | Polyphase windowed sinc, Blackman-Harris — high quality |
+| **Sinc 32** | 32 | 32× | Mastering quality, near-ideal anti-aliasing |
+
+The two sinc filterbanks are precomputed at construction (4096 fractional
+phases × N taps) so playback is a fixed dot-product per output sample with
+no transcendental calls on the audio thread.
+
+### Why this is "best possible"
+
+A 32-tap windowed sinc with a Blackman-Harris window yields about 92 dB of
+sidelobe rejection and a flat passband to ~95% of Nyquist. Stop-band aliasing
+products lie below the noise floor of any 16-bit mix, so for practical purposes
+this is the upper limit of what real-time sample playback can deliver. Going
+to 64 or 128 taps gives diminishing returns audible only in null tests.
 
 ---
 
-## Build & install
+# Sampler emulation
+
+Everything below applies only while **Emulation** is on. Switch it in the panel, on
+the right-click menu, or from a pattern.
+
+## The models
+
+| Model | Year | Converter | Playback | Filters |
+|---|---|---|---|---|
+| **Akai S900** | 1986 | 12-bit linear, 7.5-40 kHz | variable clock | 6-pole output filter tracking the clock |
+| **Akai S950** | 1988 | 12-bit linear, 7.5-48 kHz | variable clock | 6-pole Butterworth tracking the clock, soft saturation |
+| **Akai S1000** | 1988 | 16-bit, 44.1 / 22.05 kHz | interpolated, fixed 44.1 kHz | 18 dB digital filter |
+| **Akai S3000** | 1993 | 16-bit, 64x oversampled ADC | interpolated, fixed 44.1 kHz | 12 dB resonant digital filter |
+| **E-mu SP-1200** | 1987 | 12-bit linear, 26.04 kHz | drop-sample, fixed 26.04 kHz | per channel: 1-2 SSM2044 dynamic, 3-6 fixed, 7-8 raw |
+| **E-mu Emax** | 1986 | 12-bit companded to 8-bit, up to 42 kHz | variable clock (inferred) | analogue resonant 4-pole |
+| **E-mu Emax II** | 1989 | 16-bit, 20-39 kHz | fixed-rate playback (39 kHz assumed) | 24 dB resonant digital filter |
+| **E-mu Emulator III** | 1987 | 16-bit stereo, 44.1 / 33.3 kHz | variable clock (inferred) | CEM3387 3-pole + resonant 4-pole |
+| **Akai MPC60** | 1988 | 40 kHz, non-linear 12-bit storage | fixed 40 kHz, linear (assumed) | 18 kHz response |
+| **Akai MPC3000** | 1994 | 16-bit stereo, 44.1 kHz | fixed 44.1 kHz, linear (assumed) | 12 dB resonant filter |
+| **Ensoniq EPS** | 1988 | 13-bit, 6.25-52 kHz | fixed engine rate set by voice count | non-resonant digital filter |
+| **Ensoniq ASR-10** | 1992 | 16-bit stereo, sigma-delta | fixed 29.76 or 44.1 kHz system rate | non-resonant digital filter |
+| **Roland S-550** | 1987 | 12-bit, 30 / 15 kHz | fixed 30 kHz, linear (assumed) | 14.5 kHz LC output filter, digital TVF |
+| **Roland S-760** | 1994 | 16-bit stereo, 16-48 kHz | interpolated, fixed 44.1 / 48 kHz | resonant TVF |
+| **Casio FZ-1** | 1987 | 16-bit, 36 / 18 / 9 kHz | linear interpolation, or drop-sample | digital filter |
+
+### The computers
+
+| Model | Year | Converter | Playback | Filters |
+|---|---|---|---|---|
+| **Commodore Amiga 500** | 1987 | 8-bit, 28.9 / 22.2 / 16.6 / 8.3 kHz | Paula: variable clock on the PAL period grid (3.546895 MHz / period, period 113 or more), 64-step volume, channels hard-panned L R R L | fixed 4.9 kHz 1-pole RC, plus the switchable 3.3 kHz 2-pole LED filter |
+| **Commodore Amiga 1200** | 1992 | as the A500 | as the A500 | no fixed filter (brighter), LED filter switchable |
+| **Atari ST (YM2149)** | 1985 | the YM2149 sound chip used as a DAC, 5-20 kHz software replay | drop-sample at the replay rate | none; the sound is in the chip's logarithmic volume steps |
+| **Atari STE (DMA)** | 1989 | 8-bit stereo, 50 / 25 / 12.5 / 6.25 kHz | DMA at a fixed rate: drop-sample, or a tracker's interpolating replay | 4-pole at 40 % of the DMA rate, then a 16 kHz 2-pole |
+
+These model the **hardware path**, the way a tracker on the machine played
+your samples. The Amiga's pitch is quantised to Paula's integer periods (a note
+can be a few cents off, as on the real machine) and every track's volume lands
+on one of Paula's 64 steps. The ST plays each sample through the YM2149's
+volume register, as the ST trackers and demos did: the single-channel mode
+gives 16 logarithmic levels (very lo-fi), and the three-channel table sums all
+three channels for about 7-8 bits of usable resolution.
+
+### Budget samplers
+
+| Model | Year | Converter | Playback | Filters |
+|---|---|---|---|---|
+| **Casio SK-1 / SK-8** | 1985 | 8-bit, 9.38 kHz, no input filter | variable clock (inferred) | ~4 kHz melody filter (assumed 2-pole); bypass-mod variant |
+| **Yamaha VSS-30** | 1987 | 8-bit, 16 or 9 kHz (YM2416) | variable clock (assumed) | gentle output roll-off (assumed); built-in fuzz variant |
+| **Ensoniq Mirage** | 1984 | 8-bit, 10-33 kHz | ES5503 drop-sample at a fixed 29.4 kHz scan (38.5 kHz variant) | CEM3328 resonant 4-pole per voice |
+| **Akai S01** | 1992 | 16-bit, fixed 32 kHz, 8x oversampled input | interpolated, fixed 32 kHz (assumed) | output filter (assumed) |
+| **Boss SP-202 Dr. Sample** | 1998 | 16-bit stereo, 31.25 / 15.63 / 7.81 / 3.91 kHz | fixed 31.25 kHz, drop-sample or interpolated (assumed) | output filter (assumed) |
+
+The SK-1, SK-5, SK-8 and SK-10 all sample the same way (8-bit, 9.38 kHz), so
+one model covers them. With no input filter, anything above 4.7 kHz folds
+back down when it is recorded, which is a big part of the SK sound. The
+**Filter bypass mod** variant removes the melody filter, as the well-known
+circuit mod does, so the playback images come through too. On the SP-202, the
+Lo-Fi grades are held on the 31.25 kHz output, so Lo-Fi 2 adds a strong
+staircase on top of the 3.9 kHz bandwidth.
+
+**How faithful is it?** Each model follows the machine's published
+specifications, period reviews, service notes and later analysis (see
+*Sources*). Some things the sources don't record. The most common gap is how a
+machine changed pitch. Others are exact filter orders and corner frequencies,
+the SP-1200's fixed filter corners, and the EPS rate list. For those, the model
+makes a stated assumption. The table marks these *inferred* or *assumed*, and
+the **Notes** box on the panel says so for each machine. Nothing was measured
+from a real unit, so these are informed models, not circuit captures.
+
+## Character controls
+
+| Control | What it does |
+|---|---|
+| **Rate** | The machine's sample rate. It steps through the machine's own rates, or sweeps its range on the S900/S950. Double-click returns to the machine's default. |
+| **Tone** | The machine's filter, up to two octaves either side of where the machine sets it. On machines without a voice filter it moves the output filter. |
+| **Reso** | Extra resonance on machines with a resonant filter (the knob is dimmed otherwise). |
+| **Grit** | Up to +9 dB more into the converter, so it clips sooner (the SP-1200's input stage saturates first), plus a harder output stage. |
+| **Age** | Worn hardware: more hiss and clock jitter. |
+| **Variant** | A machine-specific option. SP-1200: per-channel filters / all dynamic / all unfiltered. EPS: the 20, 16 or 12-voice engine rate. ASR-10: 30 or 44.1 kHz system. FZ-1: linear or drop-sample (the cross-time trick). Amiga: LED filter off or on, hard-panned or centred. Atari ST: three-channel table or single channel. Atari STE: drop-sample or interpolating replay. Casio SK: stock melody filter or bypass mod. VSS-30: clean or fuzz. Mirage: 29.4 or 38.5 kHz scan. SP-202: drop-sample or interpolated. |
+| **Stereo** | Keep stereo waves stereo on machines that sampled in mono. |
+| **Dry/Wet**, **DAC Level** | Blend with clean playback, and the level after the machine. |
+
+**SP-1200 channels.** Tracks 1-16 map onto the eight SP-1200 channels twice.
+Tracks 1-2 (and 9-10) go through the dynamic SSM2044 filters, 3-6 (11-14)
+through the fixed pairs, and 7-8 (15-16) unfiltered. Put kicks and basses on
+1-2, and hats you want raw and aliased on 7-8.
+
+**Amiga channels.** Paula had four channels, two on each side. With a
+hard-pan variant, tracks 1-16 cycle through them: tracks 1 and 4 (5 and 8, and
+so on) go left, 2 and 3 right, as a ProTracker module plays. The centred
+variants put every track in the middle. **Tone** moves the LED filter on the
+LED variants and the fixed filter otherwise.
+
+**Custom** shows every converter setting (Recording / ADC and Reconstruction / DAC).
+They are described below.
+
+## How the engine works
+
+```
+wave -> [ ADC: gain > pre-emphasis > input filter > sample at the machine rate
+               > clip at full scale > quantise (round / truncate / mu-law / A-law, dither) ]
+     -> device memory (one image per layer, rebuilt when a Recording setting changes)
+     -> [ DAC: clocked hold (variable or fixed clock) > jitter > noise
+               > reconstruction filter > de-emphasis ] -> VCA (volume x envelope)
+     -> drive -> level -> (dry/wet with clean playback) -> track out / master
+```
+
+**Recording / ADC** happens once per layer, in the background. Short layers
+(up to 65,536 samples) are re-recorded the moment they are first used, so the
+first note already goes through the converter. When a Recording knob moves, a
+background thread re-records every cached layer. Notes keep playing the old
+image until the new one is ready, then change over. Dragging a knob coalesces
+into one final rebuild.
+
+**Reconstruction / DAC** runs live, per voice:
+
+- **Variable clock.** Each voice has its own DAC clock, and the note's pitch
+  sets its rate. Every stored sample is held until the next clock (zero-order
+  hold), so the images move with the pitch. This is how samplers that pitched
+  by changing the clock behaved.
+- **Fixed Drop.** One free-running clock at the machine rate, shared by all
+  voices. Pitch comes from repeating or skipping stored samples (drop-sample),
+  which gives a gritty, pitch-dependent distortion.
+- **Fixed Linear.** The same fixed clock, with linear interpolation between
+  stored samples. It is smoother, but you still hear the fixed-clock images.
+
+Each held step is drawn as a **band-limited step** (BLEP: a 64-tap
+Kaiser-windowed sinc integral). The staircase and every image it makes below
+the engine's Nyquist frequency come out as the hardware made them. The extra
+aliasing that a naive staircase at the engine rate would add does not appear.
+After the DAC come clock **jitter** (it moves the steps), **DAC noise**, an
+analogue-style **reconstruction filter** (off, 6, 12 or 24 dB/oct, with
+optional resonance and pitch tracking), **de-emphasis**, the voice's VCA, and
+an output **drive** stage (anti-aliased soft clip with a little asymmetry).
+
+The tracker logic still works in source samples, so slides, vibrato, `09xx`
+offsets, loops, ping-pong and retrigger behave exactly as in clean playback.
+
+### Measured (from `tests/DacTests.cs`, 48 kHz engine)
+
+| Check | Result |
+|---|---|
+| Quantiser SNR, full-scale sine | 8-bit 49.7 dB, 12-bit 73.9 dB, 16-bit 98.0 dB (theory 49.9 / 74.0 / 98.1) |
+| mu-law vs linear, 8-bit, tone at -34 dBFS | 35.7 dB vs 14.9 dB |
+| Variable clock: 1.1 kHz recorded at 7 kHz, image levels | 5.9k -14.6, 8.1k -17.3, 12.9k -21.4 dB, all equal to the zero-order-hold theory |
+| Fold-back aliasing (29.1k image folding to 18.9k) | -104 dB (a naive staircase gives -28 dB) |
+| Fixed clock at a fifth up, worst spur | drop-sample -20 dB, linear -39 dB |
+| Reconstruction filter on the 5.9k image | off -14.6, 6 dB -20.9, 12 dB -26.4, 24 dB -37.7 dB |
+| Retrigger while sounding | click-free (max sample step 0.03) |
+| CPU, 16 stereo voices, variable clock, 24 dB filter, drive, jitter | about 10 % of one core (measured on the build machine) |
+| Every model, a 440 Hz tone at C3 / C4 / C5 | finite, within 3 dB of the source level |
+| Quiet tone (-40 dBFS): MPC60 non-linear 12-bit vs linear 12-bit | 45.7 vs 33.7 dB SNR |
+| Quiet tone: Emax companded 8-bit vs linear 8-bit | 30.3 vs 11.1 dB SNR (about 12-bit behaviour) |
+| SP-1200, 10 kHz through channels 1 / 3 / 5 / 7 | -29.2 / -16.2 / -9.7 / -8.7 dB |
+| Ladder filters at full resonance | stable, peak 1.4 for a 0.9 square wave |
+| CPU, Emulator III model (analogue ladder per voice), 16 stereo voices | about 13 % of one core |
+| Amiga: a fifth up from a 16.6 kHz sample | 1496.53 Hz, the period-143 pitch (1496.50), not the exact fifth (1498.31) |
+| Amiga: pan and volume | tracks 1-4 go L R R L; volume lands on 1/64 steps |
+| Amiga: a full-scale 440 Hz sine | 3rd harmonic -79 dB (-10 dB with Grit at 60) |
+| Amiga: a 6 kHz tone | A500 3.7 dB below the A1200 (fixed RC filter); LED filter on takes off another 11 dB |
+| Atari ST, a -3 dBFS tone | SNR 11.5 dB on one channel, 33.5 dB with the three-channel table (linear 8-bit 46.6 dB) |
+| Atari STE at 25 kHz, relative to 3 kHz | 9 kHz -4.7 dB, 11.5 kHz -17.4 dB |
+| Casio SK: 6 kHz recorded at 9.38 kHz | folds to 3.39 kHz at -1.3 dB; the 6 kHz playback image is -12.3 dB stock, -5.6 dB with the bypass mod |
+| Yamaha VSS-30, 440 Hz at -3 dBFS, everything but the tone | clean -22.9 dB, fuzz -7.2 dB |
+| Ensoniq Mirage, a fifth up, the clock alone | drop-sample residue -26.4 dB (29.4 kHz scan), -24.2 dB (38.5 kHz); linear would leave -44.7 dB |
+| Boss SP-202 Lo-Fi 2, 1 kHz, 2.9 kHz image | drop-sample -9.5 dB (theory -9.2), interpolated -19.4 dB (theory -18.4) |
+
+## The panel
+
+Double-click the machine to open it. The button at the top right switches Emulation;
+while it is off, the panel says *CLEAN PLAYBACK* and the settings are dimmed. The **model bar** on top picks the
+machine (click the arrows, use the wheel, or click the name for the list).
+Below it are the Character controls and a description of what the machine
+records, how it plays and which filters it has. In Custom mode the full
+converter panels appear instead. The usual parameter window is still on
+the right-click menu (**Parameters**). Every control writes the real parameter,
+so changes are saved with the song, can be recorded as automation, and show in
+the parameter window too.
+
+- **Knobs:** drag up or down (hold Shift for fine control). The wheel moves
+  one step and a double-click resets to the default. On **Sample Rate** the
+  wheel and right-click step through common rates.
+- **Selectors** (Quantizer, ADC Filter, Clock, Filter): click for the next
+  option, right-click for the list.
+- **Scope:** a 1 kHz test tone through the current settings. Grey is the
+  input, amber is what the DAC holds, teal is what comes out of the
+  reconstruction filter.
+- **Meters and status:** the output peak, the machine summary, and
+  *Re-recording N layers...* while the background rebuild runs.
+
+## Parameters
+
+The Pedal Tracker globals come first, in the same order (Master, Mute, Mute
+Inertia, Mute Track 1-16, Interpolation). Then come the emulation
+parameters, which only the Custom model uses (DAC Level and Dry/Wet apply to
+every model). Last come the model parameters: **Model**, **Rate**,
+**Tone**, **Reso**, **Grit**, **Age**, **Variant** and **Stereo** (see
+*Character controls*).
+
+**Songs saved with Pedal Tracker DAC v1.0** have no Model setting, so they open with the default
+model (Akai S950). Set Model to Custom to get their original sound back.
+
+The Custom parameters:
+
+| Parameter | Range | Default | Notes |
+|---|---|---|---|
+| **Emulation** | off / on | off | off = clean playback with the Interpolation setting |
+| **Sample Rate** | 2000 ... 50000 Hz | 26040 | the emulated machine's rate |
+| **Bits** | 1 ... 24 | 12 | converter resolution |
+| **Quantizer** | Round / Truncate / mu-law / A-law | Round | Truncate adds the asymmetric error of a cheap converter |
+| **Dither** | off / on | off | TPDF, 1 LSB |
+| **ADC Filter** | None / Soft / Steep | Soft | input anti-alias filter. None lets everything above half the rate alias, Soft is 2-pole, Steep is 8-pole |
+| **ADC Gain** | -24 ... +24 dB | 0 | the converter clips at full scale |
+| **Emphasis** | off / on | off | 50/15 us pre-emphasis when recording, de-emphasis on playback. The de-emphasis is fixed in Hz, so it shifts the tone when a note is pitched (as in hardware) |
+| **Mono** | off / on | off | sum stereo waves before recording |
+| **Clock** | Variable / Fixed Drop / Fixed Linear | Variable | see above |
+| **Jitter** | 0 ... 100 % | 0 | random lateness of each DAC step |
+| **Recon Filter** | Off / 6 dB / 12 dB / 24 dB | 12 dB | reconstruction filter |
+| **Cutoff** | 10 ... 150 % | 90 % | of the clock's Nyquist frequency |
+| **Resonance** | 0 ... 100 % | 0 | 12 and 24 dB modes |
+| **Track** | off / on | on | the cutoff follows each voice's clock (variable clock only). Off = fixed at the machine rate |
+| **Drive** | 0 ... 100 % | 0 | output stage saturation, after the VCA, so louder notes drive harder |
+| **DAC Noise** | 0 ... 100 | 0 | converter noise floor, -109 dB ... -40 dB |
+| **DAC Level** | -24 ... +24 dB | 0 | level after the DAC stage |
+| **Dry/Wet** | 0 ... 100 % | 100 % | blend with clean playback (delayed to line up with the DAC path) |
+
+## Presets
+
+`Pedal Tracker.prs.xml` loads automatically. It holds 53 presets:
+- *Clean (emulation off)*;
+- one per machine, set as the machine;
+- character settings such as *Akai S950 - jungle 10 kHz*, *E-mu SP-1200 - raw
+  outputs*, *Casio FZ-1 - drop-sample*, Amiga and Atari tracker settings, and
+  budget ones such as *Casio SK-1 / SK-8 - filter bypass mod* and *Boss SP-202
+  Dr. Sample - Lo-Fi 2*;
+- four Custom settings.
+
+Every other preset turns Emulation on. A preset from ReBuzz's preset menu carries every global parameter, so it also
+resets Master, the mutes and Interpolation to their defaults. To change the
+bank, edit the table in `gen_presets.py` and run it. It also checks the table
+against the parameter declarations (`--check` checks only).
+
+---
+
+## Build and install
 
 ```powershell
 dotnet build PedalTracker.csproj -c Release
 ```
 
-The DLL is written directly into `<BuzzDir>\Gear\Generators\`. Override the
-target with:
+The post-build step copies `Pedal Tracker.NET.dll` and
+`Pedal Tracker.prs.xml` to `C:\Program Files\ReBuzz\Gear\Generators\`.
+Close ReBuzz first, because a running ReBuzz holds the DLL open and the copy
+then fails without stopping the build. Check the version in **About...** after
+deploying. For another install folder:
 
 ```powershell
-dotnet build PedalTracker.csproj -c Release /p:BuzzDir="D:\MyReBuzz"
+dotnet build PedalTracker.csproj -c Release /p:ReBuzzPath="D:\ReBuzz"
 ```
 
-Restart ReBuzz to pick up the new generator.
+Tests (not deployed):
 
----
+```powershell
+dotnet run --project tests/DacTests.csproj -c Release
+```
 
-## Audio-thread safety checklist (verified against `ReBuzz_ManagedMachine_Notes.md`)
+Requires .NET 10 and ReBuzz (its `ReBuzz.dll` and `BuzzGUI.Interfaces.dll` are
+referenced from the install folder).
 
-- ✅ No allocations in `Work()` (all buffers pre-allocated)
-- ✅ No LINQ / no `Song.Machines` / `Song.Wavetable` enumeration on audio thread
-- ✅ Wave snapshots are atomic reference reads
-- ✅ Sinc filterbanks built at construction, never inside `Work()`
-- ✅ Multi-track simultaneous-note workaround applied (notes §14)
-- ✅ `MasterInfo` accessed only inside `Work()` and setters
-- ✅ Tick-edge detection via `PosInTick` (notes §13)
-- ✅ Bit-depth conversion happens once at sample-load time, never during playback
+## Things to know
 
-> **Note on wavetable access:** snapshots are constructed inside parameter
-> setters, which technically run on the audio thread. The mitigation is
-> that snapshots are only built once per slot — subsequent reads are
-> reference loads on a `ConcurrentDictionary<int, WaveSnapshot[]>`. Live
-> edits to a cached wave clear the snapshot via the wave's
-> `PropertyChanged` event so the next note re-builds the snapshot, again
-> only once.
-
----
+- The DAC path runs 32 samples late (0.7 ms at 48 kHz), because the
+  band-limited step is linear-phase. Dry/Wet compensates internally. Against
+  other machines the offset is below anything audible as timing.
+- The first note on a long wave (over 65,536 samples) starts clean while that
+  wave is re-recorded in the background, then crossfades to the machine.
+- When a Recording setting changes, sounding notes switch to the new image as
+  soon as it is ready. The switch is a single band-limited step, not a
+  crossfade.
+- Jitter only delays steps. At extreme upward pitches (more than four stored
+  samples per engine sample), extra steps within one engine sample are merged.
+- One machine per instance: every track shares it. The one exception is the
+  SP-1200's per-channel filters. Use two instances for two machines.
+- The machine models are informed by published specifications, not measured
+  from real units (see *How faithful is it?*).
 
 ## Files
 
 | File | Purpose |
 |---|---|
-| `PedalTracker.csproj` | .NET 10 / x64 project; output to `Gear\Generators` |
-| `PedalTracker.cs` | Machine class, parameters, setters, `Work()`, context menu |
-| `Voice.cs` | Per-track voice state + per-sample render loop |
-| `Interpolation.cs` | Six interpolation kernels incl. polyphase sinc tables |
-| `Wavetable.cs` | `IWave` / `IWaveLayer` snapshot loader, multi-layer aware |
+| `PedalTracker.cs` | machine: parameters, setters, `Work()`, clean / emulated switching, menu |
+| `Voice.cs` | per-track voice state and the clean renderer |
+| `Interpolation.cs` | six interpolation kernels, including the sinc tables |
+| `Wavetable.cs` | wave snapshots, multi-layer aware |
+| `MatildeImport.cs` | pattern import |
+| `DacEngine.cs` | re-recording, background builder, band-limited step table, filters |
+| `DacRender.cs` | per-voice emulated playback |
+| `Models.cs` | the 24 machine models and the character controls |
+| `DacGui.cs` | the panel |
+| `gen_presets.py` | preset generator and declaration check |
+| `tools/convert_dac_song.py` | moves Pedal Tracker DAC songs over |
+| `tests/` | headless checks of the emulation |
 
----
+## Sources
 
-## Roadmap
+The figures behind the models come from:
+- manufacturer manuals and specifications: Akai MPC3000 manual (*What's
+  different from the MPC60*), Akai S3000XL manual, Roland S-760 specifications,
+  Roland S-550 service notes (the 14.5 kHz LC output filter), Ensoniq ASR-10
+  musician's manual, E-mu Emax II operation manual;
+- period reviews (Music Technology, Sound On Sound and others) in the
+  muzines.co.uk archive (S900, S950, S1000, S3000, Emax, Emax II,
+  Emulator III, EPS, S-550, FZ-1);
+- the Wikipedia articles on the S900, S1000, SP-1200, Emax, Emulator, EPS and
+  ASR-10;
+- Rossum Electro-Music's SP-1200 pages and Sound On Sound's Isla S2400 review
+  (the SP-1200 channel filters);
+- Inphonik's RX950 manual (published analysis of the S950's filter and
+  saturation);
+- Jacob Vosmaer's tests of FZ-1 interpolation and aliasing (2026);
+- the Amiga Hardware Reference Manual (Paula's period register, the PAL clock
+  and the minimum period) and published analysis of the A500 and A1200 audio
+  filters (the 4.9 kHz RC filter, the 3.3 kHz Butterworth LED filter, and its
+  absence on the A1200);
+- the Atari STE developer documentation (the DMA sound rates) and published
+  measurements of its output filtering;
+- the YM2149 datasheet and published measurements of its logarithmic volume
+  steps, as used by ST sample-replay routines;
+- the Casio SK-1 (Concertmate-500) service manual and Casio's SK-5, SK-8 and
+  SK-10 specifications, plus circuit-bending reports of the SK melody filter;
+- Yamaha VSS-30 specifications (sampling grades, YM2416);
+- Ensoniq Mirage specifications and reviews, and published ES5503 documentation
+  and emulator sources (scan rate 1 MHz / (oscillators + 2), whole-sample
+  stepping);
+- the Akai S01 manual and reviews (Music Technology, Recording Musician, 1992);
+- Boss SP-202 specifications and the Sound On Sound review (1998).
+
+## Trademarks
+
+Akai, MPC, E-mu, Emulator, Emax, SP-1200, Ensoniq, EPS, ASR-10, Mirage,
+Roland, Boss, Dr. Sample, Casio, Yamaha, PortaSound, Commodore, Amiga and
+Atari, and the model names used here, are trademarks of their respective owners.
+This project is independent and is not affiliated with, authorised by, or
+endorsed by any of them. The names are used only to describe the hardware each
+model emulates.
+
+## Earlier versions
+
+**Pedal Tracker DAC** (November 2026) was a separate machine built on 1.7.3:
+1.0 added the Custom converter and panel, 1.1 the 15 sampler and 4 computer
+models, and 1.2 the 5 budget samplers.
 
 ### v1.7.3 — ReBuzz 1827 compatibility fix
 
@@ -483,19 +755,12 @@ with ReBuzz 1818-preview.
 - `DescribeValue` populates the ReBuzz status bar with friendly effect/value descriptions
 - Audio-thread-safe wavetable access (no allocations in `Work()`)
 
-### Future versions
+## Credits and licence
 
-- Per-track **Pan** parameter
-- Honor `IWave.GetEnvelope` for volume/pan envelopes set in the F9 wavetable view
-- Combined Matilde-style effects (`05` portamento+volslide, `06` vibrato+volslide)
-- Per-voice ADSR envelopes
-- MIDI keyboard input for live audition
-- Dedicated WPF Attributes window
-- Per-track VU meters
-- Sample browser integrated with the wavetable
+The idea of putting a sampler's
+converters under the player's control was inspired by TAL-DAC from TAL
+Software. No code, assets or measurements from TAL-DAC are used, and this
+project is not affiliated with TAL Software.
 
----
-
-## Licence
-
-MIT (placeholder — adjust to suit your distribution).
+Copyright (c) 2026 thepedal. Licensed under the GNU General Public License
+v3.0 or later. See `LICENSE`.

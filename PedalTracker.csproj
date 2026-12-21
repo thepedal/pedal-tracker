@@ -2,10 +2,12 @@
 
   <PropertyGroup>
     <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>
     <GenerateDependencyFile>false</GenerateDependencyFile>
-    <UseWPF>true</UseWPF>
+    <NoWarn>MSB3277</NoWarn>
+
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <OutputType>Library</OutputType>
@@ -15,42 +17,65 @@
     <PlatformTarget>x64</PlatformTarget>
     <Optimize>true</Optimize>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <ServerGarbageCollection>true</ServerGarbageCollection>
 
     <!--
-      Output goes straight into the ReBuzz Generators gear folder.
-      Override BuzzDir on the command line if ReBuzz is installed elsewhere:
-        dotnet build PedalTracker.csproj -c Release /p:BuzzDir="D:\ReBuzz"
+      ReBuzz install folder. Override on the command line if ReBuzz lives
+      elsewhere:  dotnet build -c Release /p:ReBuzzPath="D:\ReBuzz"
     -->
-    <BuzzDir Condition="'$(BuzzDir)' == ''">C:\Program Files\ReBuzz</BuzzDir>
-    <OutputPath>$(BuzzDir)\Gear\Generators</OutputPath>
-    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
-    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
+    <ReBuzzPath Condition="'$(ReBuzzPath)' == ''">C:\Program Files\ReBuzz</ReBuzzPath>
 
     <AssemblyTitle>Pedal Tracker</AssemblyTitle>
-    <Company>WDE</Company>
+    <Company>thepedal</Company>
     <Product>Pedal Tracker</Product>
-    <Copyright>© WDE</Copyright>
-    <Version>1.7.3</Version>
+    <Copyright>Copyright (c) 2026 thepedal. GPL-3.0-or-later.</Copyright>
+    <Version>1.8.0</Version>
   </PropertyGroup>
 
+  <!-- The headless test harness lives in tests/ and has its own project. -->
+  <ItemGroup>
+    <Compile Remove="tests\**" />
+    <None Remove="tests\**" />
+  </ItemGroup>
+
   <!--
-    ReBuzz managed-machine API DLLs – not on NuGet, they ship with ReBuzz.
-    Private=false means they will NOT be copied into the output folder
-    (ReBuzz already has them at runtime).
+    ReBuzz managed-machine API DLLs. They ship with ReBuzz, so Private=false
+    keeps them out of the output folder.
   -->
   <ItemGroup>
-    <!-- Buzz.MachineInterface: IBuzzMachine, MachineDecl, ParameterDecl,
-                                IBuzzMachineHost, Sample, WorkModes, Note -->
     <Reference Include="ReBuzz">
-      <HintPath>$(BuzzDir)\ReBuzz.dll</HintPath>
+      <HintPath>$(ReBuzzPath)\ReBuzz.dll</HintPath>
       <Private>false</Private>
     </Reference>
-    <!-- BuzzGUI types: IMachine, IWave, IWaveLayer, IWavetable, IBuzz, IMenuItem -->
     <Reference Include="BuzzGUI.Interfaces">
-      <HintPath>$(BuzzDir)\BuzzGUI.Interfaces.dll</HintPath>
+      <HintPath>$(ReBuzzPath)\BuzzGUI.Interfaces.dll</HintPath>
       <Private>false</Private>
     </Reference>
   </ItemGroup>
+
+  <!--
+    Deploy: the DLL and the preset bundle go to Gear\Generators. The preset
+    copy is guarded so a misnamed bundle produces a warning instead of a
+    silent skip (Build notes 3.5.1). ContinueOnError covers the case where a
+    running ReBuzz holds the files open - close ReBuzz and rebuild.
+  -->
+  <Target Name="DeployToReBuzz" AfterTargets="Build">
+    <PropertyGroup>
+      <_GearDir>$(ReBuzzPath)\Gear\Generators\</_GearDir>
+      <_PresetPath>$(MSBuildProjectDirectory)\Pedal Tracker.prs.xml</_PresetPath>
+    </PropertyGroup>
+    <ItemGroup>
+      <_AnyPreset Include="$(MSBuildProjectDirectory)\*.prs.xml" />
+    </ItemGroup>
+
+    <Message Text="Deploying $(TargetFileName) -> $(_GearDir)" Importance="high" />
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(_GearDir)" ContinueOnError="true" />
+
+    <Message Condition="Exists('$(_PresetPath)')"
+             Text="Deploying preset bundle -> $(_GearDir)" Importance="high" />
+    <Copy Condition="Exists('$(_PresetPath)')"
+          SourceFiles="$(_PresetPath)" DestinationFolder="$(_GearDir)" ContinueOnError="true" />
+    <Warning Condition="!Exists('$(_PresetPath)')"
+             Text="Preset bundle NOT deployed: '$(_PresetPath)' not found. Found instead: @(_AnyPreset). It must be named 'Pedal Tracker.prs.xml'." />
+  </Target>
 
 </Project>
