@@ -16,11 +16,24 @@ It plays in one of two ways, chosen with the **Emulation** switch:
 Its **Mode** sets how patterns are read: Matilde (the default), ProTracker,
 OctaMED or Scream Tracker 3. The two choices are independent.
 
-> **Status: v2.1.0.** Tested offline only; not yet played in ReBuzz. 2.0.0 has
-> been played there in Matilde, ProTracker and OctaMED modes. In Matilde mode the
-> output is still bit-identical to 1.7.3 with Emulation off.
+> **Status: v2.2.0.** Only the panel changed since 2.1.0, which has been played in
+> ReBuzz in Scream Tracker 3 mode. The new panel has been checked with an offline
+> renderer, not yet in ReBuzz. In Matilde mode the output is still bit-identical
+> to 1.7.3 with Emulation off.
 
 ---
+
+## What's new in 2.2.0
+
+- **A new panel, with a face for every machine.** The 25 models and clean playback
+  each have their own colours, and the controls change shape with the kind of
+  machine: turned knobs and a glass display on the racks, long faders and pads on
+  the drum machines, a wide display over a keyboard, desktop windows for the
+  computers, fat coloured knobs on the toys, and a signal-flow drawing for Custom.
+- **The machine list is always in view**, laid out like a tracker pattern. Click a
+  machine to play through it. *Clean* turns the emulation off.
+- **Interpolation is on the panel**, on the Clean page.
+- The sound and the parameters are unchanged.
 
 ## What's new in 2.1.0
 
@@ -482,26 +495,29 @@ offsets, loops, ping-pong and retrigger behave exactly as in clean playback.
 
 ## The panel
 
-Double-click the machine to open it. The button at the top right switches Emulation;
-while it is off, the panel says *CLEAN PLAYBACK* and the settings are dimmed. The **model bar** on top picks the
-machine (click the arrows, use the wheel, or click the name for the list).
-Below it are the Character controls and a description of what the machine
-records, how it plays and which filters it has. In Custom mode the full
-converter panels appear instead. The usual parameter window is still on
-the right-click menu (**Parameters**). Every control writes the real parameter,
-so changes are saved with the song, can be recorded as automation, and show in
-the parameter window too.
+Double-click the machine to open it. The usual parameter window is still on the
+right-click menu (**Parameters**). Every control writes the real parameter, so
+changes are saved with the song, can be recorded as automation, and show in the
+parameter window too.
 
-- **Knobs:** drag up or down (hold Shift for fine control). The wheel moves
-  one step and a double-click resets to the default. On **Sample Rate** the
-  wheel and right-click step through common rates.
-- **Selectors** (Quantizer, ADC Filter, Clock, Filter): click for the next
-  option, right-click for the list.
-- **Scope:** a 1 kHz test tone through the current settings. Grey is the
-  input, amber is what the DAC holds, teal is what comes out of the
-  reconstruction filter.
-- **Meters and status:** the output peak, the machine summary, and
-  *Re-recording N layers...* while the background rebuild runs.
+- **Machine list, on the left.** Click a machine to select it and turn the emulation
+  on. Click *Clean* to turn it off. With the emulation off, a small mark shows the
+  machine that comes back with the **EMULATION** button. The wheel steps
+  through the list.
+- **Title row.** The tracker **MODE**, **RETRIG**, and the EMULATION button.
+- **The face.** Its look follows the machine, but the controls are always the same
+  seven, plus Variant and Stereo. Custom has all eighteen converter settings, in
+  signal order. A setting the machine doesn't have says *none*.
+- **Knobs, faders and sliders:** drag up or right (hold Shift for fine control).
+  The wheel moves one step and a double-click resets. Right-click a sample
+  rate for a list.
+- **Lists:** click for the next option, right-click for all of them.
+- **Scope:** a 1 kHz test tone through the current settings: the input (thin), what
+  the DAC holds (stepped), and what comes out (thick).
+- **Level:** shown by the LEDs, pads, keys or speaker, from -60 to +6 dBFS.
+
+The faces are original designs. They borrow the mood of each era and kind of
+machine, and don't copy any real front panel.
 
 ## Parameters
 
@@ -618,7 +634,9 @@ referenced from the install folder).
 | `DacEngine.cs` | re-recording, background builder, band-limited step table, filters |
 | `DacRender.cs` | per-voice emulated playback |
 | `Models.cs` | the 24 machine models and the character controls |
-| `DacGui.cs` | the panel |
+| `DacGui.cs` | the panel: controls, mouse and test tone |
+| `PanelKits.cs` | the panel: layout and drawing of the seven kinds of face |
+| `Themes.cs` | the panel: colours for each machine |
 | `gen_presets.py` | preset generator and declaration check |
 | `tools/convert_dac_song.py` | moves Pedal Tracker DAC songs over |
 | `tests/` | headless checks of the emulation |
