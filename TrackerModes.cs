@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 thepedal
 //
-// Pedal Tracker - ProTracker, OctaMED and Scream Tracker 3 modes.
+// Pedal Tracker - ProTracker, OctaMED, Scream Tracker 3 and Impulse Tracker modes.
+// (Impulse Tracker's own commands are in ImpulseMode.cs.)
 //
 // In Matilde mode (the default) effects run once per row, in PedalTracker.cs.
 // In the modes here each row is split into Speed ticks, as the old trackers
@@ -33,11 +34,12 @@ namespace WDE.PedalTracker
 {
     public partial class PedalTrackerMachine
     {
-        internal const int MODE_MATILDE = 0, MODE_PT = 1, MODE_MED = 2, MODE_S3M = 3;
-        internal static readonly string[] ModeNames = { "Matilde", "ProTracker", "OctaMED", "Scream Tracker 3" };
+        internal const int MODE_MATILDE = 0, MODE_PT = 1, MODE_MED = 2, MODE_S3M = 3, MODE_IT = 4;
+        internal static readonly string[] ModeNames = { "Matilde", "ProTracker", "OctaMED", "Scream Tracker 3", "Impulse Tracker" };
         const double PAL = 3546895.0;
         const double ST3 = 14317056.0;      // Scream Tracker's clock: periods are four times finer
-        double Clk => _mode == MODE_S3M ? ST3 : PAL;
+        bool Letters => _mode >= MODE_S3M;  // commands are letters, 01 = A
+        double Clk => Letters ? ST3 : PAL;
 
         // ── Row and tick clock ───────────────────────────────────────────────
         int _rowPos;                // samples since the row started
@@ -90,7 +92,7 @@ namespace WDE.PedalTracker
         void RowStart(Voice v)
         {
             var k = v.Trk;
-            bool med = _mode == MODE_MED, s3m = _mode == MODE_S3M;
+            bool med = _mode == MODE_MED, s3m = Letters;
             int oldVol = v.Trk.Vol;
             int note = v.HasNewNote ? v.PendingNote : 0;
             v.HasNewNote = false;
@@ -115,12 +117,14 @@ namespace WDE.PedalTracker
             }
 
             k.DelayTick = -1; k.RetrigTicks = 0; k.DelayRetrig = k.DelayNote = false; k.DelayVol = -1;
-            if (note > 0) k.RetrigCnt = 0;
+            k.RowNote = note > 0;
+            if (note > 0 && _mode != MODE_IT) k.RetrigCnt = 0;
             bool porta = false, keepPitch = false, off = false;
             int offset = -1;
             for (int s = 0; s < Voice.CMD_SLOTS; s++)
             {
                 int c = v.ActiveCmd[s], a = v.ActiveArg[s], x = a >> 4, y = a & 15;
+                if (_mode == MODE_IT) { ItRow(v, k, s, c, a, ref porta, ref offset); continue; }
                 if (s3m) switch (c)
                 {
                     case 0x01: if (a > 0) _speedNow = a; break;
@@ -225,6 +229,7 @@ namespace WDE.PedalTracker
             snap = WavetableAccess.PickLayerForNote(layers, midi);
             if (snap == null || snap.SampleRate <= 0) return 0;
 
+            if (_mode == MODE_IT) { v.Trk.FoldTry = 1; return ST3 / (snap.SampleRate * Math.Pow(2.0, (midi - snap.RootNote) / 12.0)); }
             if (_mode == MODE_S3M) { v.Trk.FoldTry = 1; return St3Period(midi - snap.RootNote, v.Trk.C2 > 0 ? v.Trk.C2 : snap.SampleRate); }
 
             double root = PAL / snap.SampleRate, whole = Math.Round(root);
@@ -255,6 +260,7 @@ namespace WDE.PedalTracker
             k.Fold = k.FoldTry;
             k.Per = k.NotePer = per;
             k.Target = 0;
+            if (_mode == MODE_IT) { k.VibPos = 0; k.TremPos = 0; }
             if (_mode == MODE_MED || k.VibWave < 4) k.VibPos = 0;
             if (_mode == MODE_MED || k.TremWave < 4) k.TremPos = 0;
             k.HoldLeft = _mode == MODE_MED && k.InitHold > 0 ? k.InitHold : -1;
@@ -262,7 +268,8 @@ namespace WDE.PedalTracker
             k.Gain = Math.Max(1f, snap.Volume);
 
             int pos = k.StartPos;
-            if (pos >= snap.Length && _mode == MODE_S3M)
+            if (pos >= snap.Length && _mode == MODE_IT && !ItOld) pos = 0;     // ignored
+            else if (pos >= snap.Length && Letters)
             {
                 if (!snap.Looped) { v.TargetGain = 0f; v.HasPendingTrigger = false; v.PendingSnap = null; return; }   // nothing left to play
                 pos = snap.LoopStart + (pos - snap.LoopStart) % Math.Max(1, snap.LoopEnd - snap.LoopStart);
@@ -285,7 +292,7 @@ namespace WDE.PedalTracker
 
             v.Snap = snap;
             v.LastNoteMidi = k.NoteMidi; v.CurrentMidi = k.NoteMidi;
-            v.Pos = pos; v.PingPongDir = 1; v.InLoop = false;
+            v.Pos = pos; v.PingPongDir = 1; v.InLoop = false; v.Wrapped = false;
             v.Increment = v.BaseIncrement = inc;
             v.HasPendingTrigger = false; v.PendingSnap = null;
             v.Active = true;
@@ -359,12 +366,13 @@ namespace WDE.PedalTracker
             if (n > 0 && n == k.DelayTick && !k.DelayRetrig)
             {
                 if (k.DelayVol >= 0) { k.Vol = k.DelayVol; k.DelayVol = -1; }
-                if (_mode != MODE_S3M || k.DelayNote) Fire(v);
+                if (!Letters || k.DelayNote) Fire(v);
             }
 
             for (int s = 0; s < Voice.CMD_SLOTS; s++)
             {
                 int c = v.ActiveCmd[s], a = v.ActiveArg[s];
+                if (_mode == MODE_IT) { ItTick(v, k, n, c, a, a >> 4, a & 15); continue; }
                 if (_mode == MODE_S3M) { S3mTick(v, k, n, c, a, a >> 4, a & 15); continue; }
                 if (c == 0 && a == 0) continue;
                 if (_mode == MODE_MED) MedTick(v, k, n, c, a, a >> 4, a & 15);
@@ -373,14 +381,16 @@ namespace WDE.PedalTracker
 
             // Hand the result to the renderer.
             double per = (k.ArpPer > 0 ? k.ArpPer : k.Per) + k.Bend;
+            if (_mode == MODE_IT) per = ItPeriod(k, per);
             if (per > 0 && k.Fold > 0)
             {
-                double inc = Clk * k.Fold / (Math.Max(_mode == MODE_S3M ? 64.0 : 28.0, per) * _engineRate);
+                double inc = Clk * k.Fold / (Math.Max(_mode == MODE_IT ? 1.0 : _mode == MODE_S3M ? 64.0 : 28.0, per) * _engineRate);
                 v.BaseIncrement = inc;
                 if (v.HasPendingTrigger) v.PendingInc = inc; else v.Increment = inc;
             }
             // While the old note is still fading out it keeps its own volume.
             float vol = (k.TempVol >= 0 ? k.TempVol : k.Vol) / 64f * k.Gain;
+            if (_mode == MODE_IT) vol *= k.ChanVol / 64f;
             if (v.HasPendingTrigger) v.PendingVol = vol; else v.Volume = vol;
         }
 
@@ -587,6 +597,7 @@ namespace WDE.PedalTracker
                     if (!v.Active) continue;
                     any = true;
                     RenderVoice(t, v, L[t], R[t], len, interp, emulate, in dac, at);
+                    if (_mode == MODE_IT) ItFilter(v.Trk, L[t], R[t], at, len);
                 }
                 at += len;
                 _rowPos = Math.Min(_rowPos + len, int.MaxValue / 2);
@@ -622,7 +633,7 @@ namespace WDE.PedalTracker
 
         string DescribeModeCmd(int cmd)
         {
-            var names = _mode == MODE_MED ? MedCmds : _mode == MODE_S3M ? S3mCmds : PtCmds;
+            var names = _mode == MODE_MED ? MedCmds : _mode == MODE_S3M ? S3mCmds : _mode == MODE_IT ? ItCmds : PtCmds;
             return cmd < names.Length ? string.Format("{0:X2}  {1}", cmd, names[cmd]) : string.Format("{0:X2}  (no effect)", cmd);
         }
     }

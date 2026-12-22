@@ -59,10 +59,12 @@ GLOBALS = [
     ("Variant", 0, 0, 3),
     ("Stereo", 0, 0, 1),
     # ---- tracker modes (appended in v2.0) ----
-    ("Mode", 0, 0, 3),
+    ("Mode", 0, 0, 4),
     ("Speed", 6, 1, 32),
     ("MED Options", 0, 0, 3),
     ("Retrigger", 0, 0, 1),
+    # ---- appended in v2.3 ----
+    ("IT Options", 0, 0, 7),
 ]
 
 # Every preset carries every global, so a preset picked from ReBuzz's menu

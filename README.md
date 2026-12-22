@@ -14,14 +14,23 @@ It plays in one of two ways, chosen with the **Emulation** switch:
   budget sampling keyboard, or through a converter you set up yourself.
 
 Its **Mode** sets how patterns are read: Matilde (the default), ProTracker,
-OctaMED or Scream Tracker 3. The two choices are independent.
+OctaMED, Scream Tracker 3 or Impulse Tracker. The two choices are independent.
 
-> **Status: v2.2.0.** Only the panel changed since 2.1.0, which has been played in
-> ReBuzz in Scream Tracker 3 mode. The new panel has been checked with an offline
-> renderer, not yet in ReBuzz. In Matilde mode the output is still bit-identical
-> to 1.7.3 with Emulation off.
+> **Status: v2.3.0.** Impulse Tracker mode has been tested offline only, against
+> OpenMPT and xmp. The other four modes have been played in ReBuzz. In Matilde
+> mode the output is still bit-identical to 1.7.3 with Emulation off.
 
 ---
+
+## What's new in 2.3.0
+
+- **Impulse Tracker mode**, with linear slides, a memory for each command,
+  channel volume, and the resonant filter (`Zxx`) on every track. See
+  *Impulse Tracker commands*.
+- **IT Options**, a new parameter, matches the song settings Linear Slides, Old
+  Effects and Compatible Gxx.
+- **Cleaner loops in the tracker modes.** A loop that runs to the end of its wave no
+  longer has a small notch where it joins. Matilde mode is unchanged.
 
 ## What's new in 2.2.0
 
@@ -206,7 +215,7 @@ The tables above describe Matilde mode. In the other modes:
 - **Commands last for one row.** `00` with an argument is an arpeggio.
 - **Both effect columns work together**, so one row can hold two commands.
 - **An argument of FF can't be entered** (columns stop at FE). Write `9FF` as `9FE`,
-  OctaMED's `FFF` as a note-off, and Scream Tracker's `DFF` as `DEF`.
+  OctaMED's `FFF` as a note-off, and `DFF` as `DEF` in the last two modes.
 - **Song-wide commands do nothing here:** tempo, jumps, breaks and pattern loops
   belong to ReBuzz's sequencer. A speed command changes only this machine, until
   the next one, until the Speed parameter moves, or until Play is pressed again.
@@ -288,6 +297,36 @@ Q, R and S share one memory; G, O and H/U have their own.
 
 Not supported: B, C, T, V (song-wide), S8 and X (pan: use the connection, or one
 Pedal Tracker per position), S1, SA, SB, SE, SF, M, N, P, W, Y and Z.
+
+### Impulse Tracker commands
+
+As in Scream Tracker 3 mode, commands are letters by number. The differences:
+
+| Cmd | | Effect |
+|---|---|---|
+| `04 xy` | D | As in Scream Tracker 3, but two digits together (`D24`) do nothing |
+| `05 xx` / `06 xx` | E / F | Slides in 1/16 semitones. `Fx` = fine, `Ex` = 1/64 semitones |
+| `09 xy` | I | Tremor: x ticks on, y ticks off |
+| `0D xx` | M | Channel volume, 00-40, on top of the note's volume |
+| `0E xy` | N | Channel volume slide |
+| `0F xx` | O | Past the end of the wave: ignored (silent with Old Effects) |
+| `11 xy` | Q | The count runs on from row to row until a new note |
+| `13 1x` | S1 | Glissando: portamento moves in semitones |
+| `13 Ax` | SA | Adds x * 65536 to sample offsets |
+| `13 Cx` / `13 Dx` | SC / SD | Cut / delay. `C0` and `D0` count as 1 tick |
+| `1A xx` | Z | Filter: `00`-`7F` cutoff, `80`-`8F` resonance. `7F` with no resonance is off |
+
+A, G, H, J, K, L, R, U, S3 and S4 are as in Scream Tracker 3. Vibrato and tremolo
+also run on the first tick, unless Old Effects is on. A `00` argument repeats that
+command's own last one: D, K and L share a memory, and so do E, F and G (G has its
+own with Compatible Gxx).
+
+**Volume column effects** go in the second command column. **IT Options** should match
+the module: linear or Amiga slides, Old Effects, and Compatible Gxx.
+
+Not supported: instruments (envelopes, new note actions, fade-outs), sustain loops,
+and B, C, T, V, W (song-wide), P, X, Y, S5, S8, S9 (pan), S6, S7, SB, SE and SF. A
+track plays one note at a time.
 
 ## Outputs, mutes and import
 
@@ -526,9 +565,9 @@ Inertia, Mute Track 1-16, Interpolation). Then come the emulation
 parameters, which only the Custom model uses (DAC Level and Dry/Wet apply to
 every model). Next come the model parameters: **Model**, **Rate**,
 **Tone**, **Reso**, **Grit**, **Age**, **Variant** and **Stereo** (see
-*Character controls*). Last come **Mode**, **Speed**, **MED Options** and
-**Retrigger** (see *The tracker modes*); the last three do nothing in
-Matilde mode.
+*Character controls*). Last come **Mode**, **Speed**, **MED Options**,
+**Retrigger** and **IT Options** (see *The tracker modes*); all but Mode do nothing
+in Matilde mode.
 
 **Songs saved with Pedal Tracker DAC v1.0** have no Model setting, so they open with the default
 model (Akai S950). Set Model to Custom to get their original sound back.
@@ -628,6 +667,7 @@ referenced from the install folder).
 | `PedalTracker.cs` | machine: parameters, setters, `Work()`, clean / emulated switching, menu |
 | `Voice.cs` | per-track voice state and the clean renderer |
 | `TrackerModes.cs` | the ProTracker, OctaMED and Scream Tracker 3 modes: ticks, periods and commands |
+| `ImpulseMode.cs` | Impulse Tracker mode: its commands and filter |
 | `Interpolation.cs` | six interpolation kernels, including the sinc tables |
 | `Wavetable.cs` | wave snapshots, multi-layer aware |
 | `MatildeImport.cs` | pattern import |

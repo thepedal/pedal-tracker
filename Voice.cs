@@ -36,6 +36,7 @@ namespace WDE.PedalTracker
 
         public bool   Active;          // voice is currently producing audio
         public bool   InLoop;          // we've reached the loop region at least once
+        public bool   Wrapped;         // the loop has gone round at least once
         public int    PingPongDir;     // +1 forward, -1 reverse (ping-pong)
 
         public int    LastNoteMidi;    // last triggered MIDI note (for portamento etc)
@@ -104,6 +105,7 @@ namespace WDE.PedalTracker
         // OwnVolume: Volume already includes the wave's volume.
         public readonly TrackState Trk = new TrackState();
         public bool OwnVolume;
+        public readonly float[] SeamL = new float[32], SeamR = new float[32];
         public float WaveGain(WaveSnapshot s) => OwnVolume ? 1f : s.Volume;
         public double TakePendingInc(double engineRate)
         {
@@ -134,6 +136,7 @@ namespace WDE.PedalTracker
         {
             Snap = v.Snap;                   Active = v.Active;
             Pos = v.Pos;                     PingPongDir = v.PingPongDir;
+            Wrapped = v.Wrapped;
             Increment = v.Increment;         BaseIncrement = v.BaseIncrement;
             InLoop = v.InLoop;               Volume = v.Volume;
             LastNoteMidi = v.LastNoteMidi;   CurrentMidi = v.CurrentMidi;
@@ -164,7 +167,7 @@ namespace WDE.PedalTracker
             Snap = null;
             ActiveWaveSlot = 0;
             Pos = 0; Increment = 0;
-            Active = false; InLoop = false;
+            Active = false; InLoop = false; Wrapped = false;
             PingPongDir = 1;
             LastNoteMidi = -1;
             Volume = 1f;
@@ -244,6 +247,9 @@ namespace WDE.PedalTracker
             int    dir = v.PingPongDir;
             float  amp = v.Volume * v.WaveGain(snap) * masterGain;
 
+            // Tracker modes join the ends of a loop properly (see Seam).
+            bool seam = v.OwnVolume;
+
             float curGain = v.CurrentGain;
             float tgtGain = v.TargetGain;
 
@@ -295,7 +301,7 @@ namespace WDE.PedalTracker
                         v.CurrentMidi   = v.PendingMidi;       // re-seat for porta/vibrato
                         v.Pos           = v.PendingPos;
                         v.PingPongDir   = 1;
-                        v.InLoop        = false;
+                        v.InLoop        = false; v.Wrapped = false;
                         v.Increment     = v.TakePendingInc(engineSampleRate);
                         v.BaseIncrement = v.Increment;          // un-modulated base for vibrato
 
@@ -353,15 +359,16 @@ namespace WDE.PedalTracker
                 }
                 else if (!ping)
                 {
-                    while (pos >= loopEnd) pos -= (loopEnd - loopStart);
+                    while (pos >= loopEnd) { pos -= (loopEnd - loopStart); v.Wrapped = true; }
                     v.InLoop = true;
                 }
                 else
                 {
                     if (dir > 0 && pos >= loopEnd)
                     {
-                        pos = loopEnd - (pos - loopEnd);
+                        pos = loopEnd - (pos - loopEnd) - (seam ? 1 : 0);
                         dir = -1;
+                        v.Wrapped = true;
                     }
                     else if (dir < 0 && pos <= loopStart)
                     {
@@ -376,7 +383,9 @@ namespace WDE.PedalTracker
                 float  frac = (float)(pos - i0);
 
                 float l, r;
-                switch (effectiveInterp)
+                if (seam && loop && effectiveInterp != Interp.None && NearSeam(v, i0, loopStart, loopEnd))
+                    Seam(v, sL, sR, i0, frac, effectiveInterp, loopStart, loopEnd, ping, out l, out r);
+                else switch (effectiveInterp)
                 {
                     case Interp.None:
                         l = Interpolation.None(sL, i0);
@@ -415,6 +424,43 @@ namespace WDE.PedalTracker
             v.PingPongDir = dir;
             v.CurrentGain = curGain;
             v.TargetGain  = tgtGain;
+        }
+
+        // ── Loop seams (tracker modes) ───────────────────────────────────────
+        // Interpolating near the end of a loop needs the points that come next
+        // in the loop, not the ones stored after it (often silence).  Matilde
+        // mode reads the stored ones, as it always has.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static bool NearSeam(Voice v, int i0, int loopStart, int loopEnd)
+            => i0 + 16 >= loopEnd || (v.Wrapped && i0 - 15 < loopStart);
+
+        internal static void Seam(Voice v, float[] sL, float[] sR, int i0, float frac, Interp interp,
+                                  int loopStart, int loopEnd, bool ping, out float l, out float r)
+        {
+            float[] a = v.SeamL, b = v.SeamR;
+            int len = loopEnd - loopStart;
+            for (int j = 0; j < 32; j++)
+            {
+                int x = i0 - 15 + j;
+                // A ping-pong loop plays its last point twice and its first once.
+                while (x >= loopEnd || (x < loopStart && v.Wrapped))
+                {
+                    if (!ping) x += x < loopStart ? len : -len;
+                    else if (len == 1) x = loopStart;
+                    else x = x < loopStart ? 2 * loopStart - x : 2 * loopEnd - 1 - x;
+                    if (x < loopStart && !v.Wrapped) break;
+                }
+                if (x < 0) x = 0;
+                a[j] = sL[x]; b[j] = sR[x];
+            }
+            switch (interp)
+            {
+                case Interp.Linear:  l = Interpolation.Linear(a, 15, frac);  r = Interpolation.Linear(b, 15, frac);  break;
+                case Interp.Cubic:   l = Interpolation.Cubic(a, 15, frac);   r = Interpolation.Cubic(b, 15, frac);   break;
+                case Interp.BSpline: l = Interpolation.BSpline(a, 15, frac); r = Interpolation.BSpline(b, 15, frac); break;
+                case Interp.Sinc16:  l = Interpolation.Sinc16(a, 15, frac);  r = Interpolation.Sinc16(b, 15, frac);  break;
+                default:             l = Interpolation.Sinc32(a, 15, frac);  r = Interpolation.Sinc32(b, 15, frac);  break;
+            }
         }
 
         /// <summary>
@@ -471,6 +517,14 @@ namespace WDE.PedalTracker
         public int    DelayVol;              // volume that arrives with a delayed row, -1 = none
         public int    RetrigCnt;             // ticks since Qxy last played the note
         public int    TremorCnt; public bool TremorOn;
+        // Impulse Tracker
+        public readonly int[] ItMem = new int[27];   // last argument of each command, by letter
+        public int    ChanVol;               // Mxx, 0..64
+        public bool   Gliss;                 // S11: portamento in semitones
+        public bool   RowNote;               // this row has a note
+        public int    Cutoff, Resonance;     // Zxx: 0..127; 127 and 0 = filter off
+        public bool   FltDirty;              // coefficients need working out
+        public double FltA, FltB, FltC, FltL1, FltL2, FltR1, FltR2;
         public int    InitHold, InitDecay, HoldLeft, Decay, Fade;
 
         public TrackState() => Reset();
@@ -484,6 +538,8 @@ namespace WDE.PedalTracker
             TremPos = TremSpeed = TremDepth = TremWave = 0;
             DelayTick = -1; RetrigTicks = 0; DelayRetrig = DelayNote = false;
             Mem = OffMem = C2 = RetrigCnt = TremorCnt = 0; TremorOn = false; DelayVol = -1;
+            System.Array.Clear(ItMem); ChanVol = 64; Gliss = RowNote = false;
+            Cutoff = 127; Resonance = 0; FltDirty = false; FltL1 = FltL2 = FltR1 = FltR2 = 0;
             InitHold = InitDecay = Decay = Fade = 0; HoldLeft = -1;
         }
     }

@@ -189,7 +189,7 @@ namespace WDE.PedalTracker
                         v.CurrentMidi   = v.PendingMidi;
                         v.Pos           = v.PendingPos;
                         v.PingPongDir   = 1;
-                        v.InLoop        = false;
+                        v.InLoop        = false; v.Wrapped = false;
                         v.Increment     = v.TakePendingInc(engine);
                         v.BaseIncrement = v.Increment;
                         v.HasPendingTrigger = false;
@@ -259,12 +259,13 @@ namespace WDE.PedalTracker
                     {
                         while (pos >= loopEnd) pos -= (loopEnd - loopStart);
                         jumped = true;
+                        v.Wrapped = true;
                     }
                     v.InLoop = true;
                 }
                 else
                 {
-                    if (dir > 0 && pos >= loopEnd)        { pos = loopEnd - (pos - loopEnd);     dir = -1; }
+                    if (dir > 0 && pos >= loopEnd)        { pos = loopEnd - (pos - loopEnd) - (v.OwnVolume ? 1 : 0); dir = -1; v.Wrapped = true; }
                     else if (dir < 0 && pos <= loopStart) { pos = loopStart + (loopStart - pos); dir = 1;  }
                     v.InLoop = true;
                 }
@@ -417,8 +418,14 @@ namespace WDE.PedalTracker
                 {
                     int   i0   = (int)pos;
                     float frac = (float)(pos - i0);
-                    float cl = ReadClean(sL, i0, frac, interp);
-                    float cr = ReferenceEquals(sR, sL) ? cl : ReadClean(sR, i0, frac, interp);
+                    float cl, cr;
+                    if (v.OwnVolume && loop && interp != Interp.None && VoiceRender.NearSeam(v, i0, loopStart, loopEnd))
+                        VoiceRender.Seam(v, sL, sR, i0, frac, interp, loopStart, loopEnd, ping, out cl, out cr);
+                    else
+                    {
+                        cl = ReadClean(sL, i0, frac, interp);
+                        cr = ReferenceEquals(sR, sL) ? cl : ReadClean(sR, i0, frac, interp);
+                    }
                     int h = d.DryHead;
                     d.DryL[h & (DacState.DRY_RING - 1)] = cl;
                     d.DryR[h & (DacState.DRY_RING - 1)] = cr;

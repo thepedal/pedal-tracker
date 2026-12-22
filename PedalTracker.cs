@@ -61,7 +61,7 @@ namespace WDE.PedalTracker
         OutputCount = MAX_VOICES + 1)]      // master + one per track
     public partial class PedalTrackerMachine : IBuzzMachine, INotifyPropertyChanged, IDisposable
     {
-        internal const string Version = "2.2.0";
+        internal const string Version = "2.3.0";
 
         // ── Constants ────────────────────────────────────────────────────────
         public const int MAX_VOICES = 16;        // matches Matilde's track limit
@@ -692,12 +692,12 @@ namespace WDE.PedalTracker
         [ParameterDecl(
             Name              = "Mode",
             Description       = "Tracker mode: effect commands, volume scale and timing",
-            ValueDescriptions = new[] { "Matilde", "ProTracker", "OctaMED", "Scream Tracker 3" },
+            ValueDescriptions = new[] { "Matilde", "ProTracker", "OctaMED", "Scream Tracker 3", "Impulse Tracker" },
             DefValue          = 0)]
         public int ModeParam
         {
             get => _mode;
-            set { value = Math.Clamp(value, 0, 3); if (_mode == value) return; _mode = value; _modeDirty = true; }
+            set { value = Math.Clamp(value, 0, 4); if (_mode == value) return; _mode = value; _modeDirty = true; }
         }
         volatile int _mode = MODE_MATILDE;
 
@@ -726,6 +726,19 @@ namespace WDE.PedalTracker
             ValueDescriptions = new[] { "Soft", "Instant" },
             DefValue          = 0)]
         public int RetriggerParam { get; set; } = 0;
+
+        // Appended in v2.3.
+        [ParameterDecl(
+            Name              = "IT Options",
+            Description       = "Impulse Tracker mode: the song settings Linear Slides, Old Effects and Compatible Gxx",
+            ValueDescriptions = new[] { "Linear slides", "Amiga slides", "Linear, old effects", "Amiga, old effects",
+                                        "Linear, compatible Gxx", "Amiga, compatible Gxx",
+                                        "Linear, old effects, compatible Gxx", "Amiga, old effects, compatible Gxx" },
+            DefValue          = 0)]
+        public int ItOptionsParam { get; set; } = 0;
+        bool ItAmiga   => (ItOptionsParam & 1) != 0;
+        bool ItOld     => (ItOptionsParam & 2) != 0;
+        bool ItCompatG => (ItOptionsParam & 4) != 0;
 
         internal SamplerModel CurrentModel => Models.Get(_model);
         internal bool IsCustom => _model == Models.CUSTOM;
@@ -1776,7 +1789,7 @@ namespace WDE.PedalTracker
             v.CurrentMidi   = midi;     // track for portamento / vibrato
             v.Pos           = startPos;
             v.PingPongDir   = 1;
-            v.InLoop        = false;
+            v.InLoop        = false; v.Wrapped = false;
             v.Increment     = newIncrement;
             v.BaseIncrement = newIncrement;
             v.Active        = true;
