@@ -59,7 +59,7 @@ GLOBALS = [
     ("Variant", 0, 0, 3),
     ("Stereo", 0, 0, 1),
     # ---- tracker modes (appended in v2.0) ----
-    ("Mode", 0, 0, 2),
+    ("Mode", 0, 0, 3),
     ("Speed", 6, 1, 32),
     ("MED Options", 0, 0, 3),
     ("Retrigger", 0, 0, 1),

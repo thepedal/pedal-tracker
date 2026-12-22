@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 thepedal
 //
-// Pedal Tracker - ProTracker and OctaMED modes (v2.0).
+// Pedal Tracker - ProTracker, OctaMED and Scream Tracker 3 modes.
 //
 // In Matilde mode (the default) effects run once per row, in PedalTracker.cs.
 // In the modes here each row is split into Speed ticks, as the old trackers
@@ -33,9 +33,11 @@ namespace WDE.PedalTracker
 {
     public partial class PedalTrackerMachine
     {
-        internal const int MODE_MATILDE = 0, MODE_PT = 1, MODE_MED = 2;
-        internal static readonly string[] ModeNames = { "Matilde", "ProTracker", "OctaMED" };
+        internal const int MODE_MATILDE = 0, MODE_PT = 1, MODE_MED = 2, MODE_S3M = 3;
+        internal static readonly string[] ModeNames = { "Matilde", "ProTracker", "OctaMED", "Scream Tracker 3" };
         const double PAL = 3546895.0;
+        const double ST3 = 14317056.0;      // Scream Tracker's clock: periods are four times finer
+        double Clk => _mode == MODE_S3M ? ST3 : PAL;
 
         // ── Row and tick clock ───────────────────────────────────────────────
         int _rowPos;                // samples since the row started
@@ -88,7 +90,8 @@ namespace WDE.PedalTracker
         void RowStart(Voice v)
         {
             var k = v.Trk;
-            bool med = _mode == MODE_MED;
+            bool med = _mode == MODE_MED, s3m = _mode == MODE_S3M;
+            int oldVol = v.Trk.Vol;
             int note = v.HasNewNote ? v.PendingNote : 0;
             v.HasNewNote = false;
 
@@ -100,6 +103,7 @@ namespace WDE.PedalTracker
                 float wv = layers != null && layers.Length > 0 ? layers[0].Volume : 1f;
                 k.Vol = Math.Clamp((int)Math.Round(wv * 64.0), 0, 64);
                 k.Fine = 0;
+                k.C2 = 0;
                 k.Offset = med ? 0 : k.Offset;
                 k.InitHold = k.InitDecay = 0;
                 if (med && note == 0 && k.HoldLeft >= 0) k.HoldLeft += _speedNow;   // a wave alone keeps a held note going
@@ -110,13 +114,33 @@ namespace WDE.PedalTracker
                 k.Vol = Math.Min(64, (int)v.PendingVolume);
             }
 
-            k.DelayTick = -1; k.RetrigTicks = 0; k.DelayRetrig = false;
+            k.DelayTick = -1; k.RetrigTicks = 0; k.DelayRetrig = k.DelayNote = false; k.DelayVol = -1;
+            if (note > 0) k.RetrigCnt = 0;
             bool porta = false, keepPitch = false, off = false;
             int offset = -1;
             for (int s = 0; s < Voice.CMD_SLOTS; s++)
             {
                 int c = v.ActiveCmd[s], a = v.ActiveArg[s], x = a >> 4, y = a & 15;
-                if (!med) switch (c)
+                if (s3m) switch (c)
+                {
+                    case 0x01: if (a > 0) _speedNow = a; break;
+                    case 0x07: if (a > 0) k.PortaSpeed = a; porta = true; break;
+                    case 0x0C: porta = true; goto default;
+                    case 0x0F: if (a > 0) k.OffMem = a * 256; offset = k.OffMem; break;
+                    default:
+                        if (UsesMem(c))
+                        {
+                            if (a > 0) k.Mem = a; else { a = k.Mem; v.ActiveArg[s] = (byte)a; }
+                            x = a >> 4; y = a & 15;
+                        }
+                        if (c != 0x13) break;
+                        if (x == 0x2) k.C2 = St3C2[y];
+                        else if (x == 0x3) k.VibWave = y & 3;
+                        else if (x == 0x4) k.TremWave = y & 3;
+                        else if (x == 0xD && y > 0) k.DelayTick = y;
+                        break;
+                }
+                else if (!med) switch (c)
                 {
                     case 0x03: if (a > 0) k.PortaSpeed = a; porta = true; break;
                     case 0x05: porta = true; break;
@@ -160,7 +184,9 @@ namespace WDE.PedalTracker
                 v.TargetGain = 0f; v.HasPendingTrigger = false; v.PendingSnap = null;
                 k.HoldLeft = -1;
             }
-            if (note == 0) { if (!k.DelayRetrig) k.DelayTick = -1; return; }
+            // Scream Tracker delays the whole row, its volume included.
+            if (s3m && k.DelayTick > 0) { k.DelayVol = k.Vol; k.Vol = oldVol; }
+            if (note == 0) { if (!k.DelayRetrig && !s3m) k.DelayTick = -1; return; }
 
             int midi = MidiFromBuzzNote((byte)note);
             if ((porta || keepPitch) && v.Active && v.Snap != null)
@@ -170,6 +196,7 @@ namespace WDE.PedalTracker
                 return;
             }
             k.NoteMidi = midi;
+            k.DelayNote = k.DelayTick > 0;
             k.StartPos = Math.Max(0, offset);
             if (k.DelayTick < 0) Fire(v);
         }
@@ -197,6 +224,8 @@ namespace WDE.PedalTracker
             var layers = EnsureWaveSnapshots(v.ActiveWaveSlot);
             snap = WavetableAccess.PickLayerForNote(layers, midi);
             if (snap == null || snap.SampleRate <= 0) return 0;
+
+            if (_mode == MODE_S3M) { v.Trk.FoldTry = 1; return St3Period(midi - snap.RootNote, v.Trk.C2 > 0 ? v.Trk.C2 : snap.SampleRate); }
 
             double root = PAL / snap.SampleRate, whole = Math.Round(root);
             int d = midi - snap.RootNote, ft = v.Trk.Fine;
@@ -233,10 +262,15 @@ namespace WDE.PedalTracker
             k.Gain = Math.Max(1f, snap.Volume);
 
             int pos = k.StartPos;
-            if (pos >= snap.Length)
+            if (pos >= snap.Length && _mode == MODE_S3M)
+            {
+                if (!snap.Looped) { v.TargetGain = 0f; v.HasPendingTrigger = false; v.PendingSnap = null; return; }   // nothing left to play
+                pos = snap.LoopStart + (pos - snap.LoopStart) % Math.Max(1, snap.LoopEnd - snap.LoopStart);
+            }
+            else if (pos >= snap.Length)
                 pos = _mode == MODE_MED ? 0 : snap.Looped ? snap.LoopStart : snap.Length - 1;
 
-            double inc = PAL * k.Fold / (per * _engineRate);
+            double inc = Clk * k.Fold / (per * _engineRate);
             bool sounding = v.Active && v.CurrentGain > 1e-3f;
             _triggerSuccess++;
 
@@ -322,11 +356,16 @@ namespace WDE.PedalTracker
             if (k.Fade > 0) { k.Vol -= k.Fade; if (k.Vol <= 0) { k.Vol = 0; k.Fade = 0; } }
 
             k.Bend = 0; k.TempVol = -1; k.ArpPer = 0;
-            if (n > 0 && n == k.DelayTick && !k.DelayRetrig) Fire(v);
+            if (n > 0 && n == k.DelayTick && !k.DelayRetrig)
+            {
+                if (k.DelayVol >= 0) { k.Vol = k.DelayVol; k.DelayVol = -1; }
+                if (_mode != MODE_S3M || k.DelayNote) Fire(v);
+            }
 
             for (int s = 0; s < Voice.CMD_SLOTS; s++)
             {
                 int c = v.ActiveCmd[s], a = v.ActiveArg[s];
+                if (_mode == MODE_S3M) { S3mTick(v, k, n, c, a, a >> 4, a & 15); continue; }
                 if (c == 0 && a == 0) continue;
                 if (_mode == MODE_MED) MedTick(v, k, n, c, a, a >> 4, a & 15);
                 else PtTick(v, k, n, c, a, a >> 4, a & 15);
@@ -336,7 +375,7 @@ namespace WDE.PedalTracker
             double per = (k.ArpPer > 0 ? k.ArpPer : k.Per) + k.Bend;
             if (per > 0 && k.Fold > 0)
             {
-                double inc = PAL * k.Fold / (Math.Max(28.0, per) * _engineRate);
+                double inc = Clk * k.Fold / (Math.Max(_mode == MODE_S3M ? 64.0 : 28.0, per) * _engineRate);
                 v.BaseIncrement = inc;
                 if (v.HasPendingTrigger) v.PendingInc = inc; else v.Increment = inc;
             }
@@ -436,6 +475,94 @@ namespace WDE.PedalTracker
             }
         }
 
+        // ── Scream Tracker 3 ─────────────────────────────────────────────────
+        // Commands are letters: 01 = A ... 1A = Z.  Slides move four period
+        // units a step, except the extra fine ones.
+        static readonly int[] St3Notes = { 1712, 1616, 1524, 1440, 1356, 1280, 1208, 1140, 1076, 1016, 960, 907 };
+        static readonly int[] St3C2 =
+            { 7895, 7941, 7985, 8046, 8107, 8169, 8232, 8280, 8363, 8413, 8463, 8529, 8581, 8651, 8723, 8757 };
+
+        // D E F I J K L Q R S share one memory; G, H/U and O have their own.
+        static bool UsesMem(int c) => (c >= 0x04 && c <= 0x06) || (c >= 0x09 && c <= 0x0C) || (c >= 0x11 && c <= 0x13);
+
+        // semis = distance from C-4, where the wave plays at its rate c2.
+        static double St3Period(int semis, double c2)
+        {
+            int oct = (int)Math.Floor(semis / 12.0);
+            return Math.Max(1.0, Math.Floor(8363.0 * St3Notes[semis - oct * 12] * Math.Pow(2.0, -oct) / c2));
+        }
+
+        void S3mVolSlide(TrackState k, int n, int x, int y)
+        {
+            int d = 0;
+            if (y == 15 && x > 0) { if (n == 0) d = x; }                    // DxF fine up
+            else if (x == 15 && y > 0) { if (n == 0) d = -y; }              // DFx fine down
+            else if (n > 0 || x == 15 || y == 15) d = y > 0 ? -y : x;       // D0F and DF0 also run on tick 0
+            k.Vol = Math.Clamp(k.Vol + d, 0, 64);
+        }
+
+        void S3mSlide(TrackState k, int n, int a, int sign)
+        {
+            int d = a >= 0xF0 ? (n == 0 ? (a & 15) * 4 : 0) : a >= 0xE0 ? (n == 0 ? a & 15 : 0) : n > 0 ? a * 4 : 0;
+            if (d > 0) k.Per = Math.Clamp(k.Per + sign * d, 64.0, 32767.0);
+        }
+
+        void S3mPorta(TrackState k)
+        {
+            if (k.Target <= 0) return;
+            double d = k.PortaSpeed * 4;
+            k.Per = k.Per < k.Target ? Math.Min(k.Target, k.Per + d) : Math.Max(k.Target, k.Per - d);
+            if (k.Per == k.Target) k.Target = 0;
+        }
+
+        void S3mVibrato(TrackState k, int shift)
+        {
+            int w = PtWave(k.VibWave, k.VibPos) * k.VibDepth;
+            k.Bend += w >= 0 ? w >> shift : -(-w >> shift);
+            k.VibPos = (k.VibPos + k.VibSpeed) & 63;
+        }
+
+        static int RetrigVol(int v, int x) => Math.Clamp(x switch
+        {
+            1 => v - 1, 2 => v - 2, 3 => v - 4, 4 => v - 8, 5 => v - 16, 6 => v * 2 / 3, 7 => v / 2,
+            9 => v + 1, 10 => v + 2, 11 => v + 4, 12 => v + 8, 13 => v + 16, 14 => v * 3 / 2, 15 => v * 2, _ => v,
+        }, 0, 64);
+
+        void S3mTick(Voice v, TrackState k, int n, int c, int a, int x, int y)
+        {
+            switch (c)
+            {
+                case 0x04: S3mVolSlide(k, n, x, y); break;
+                case 0x05: S3mSlide(k, n, a, +1); break;
+                case 0x06: S3mSlide(k, n, a, -1); break;
+                case 0x07: if (n > 0) S3mPorta(k); break;
+                case 0x08:
+                case 0x15:
+                    if (n == 0) { if (x > 0) k.VibSpeed = x; if (y > 0) k.VibDepth = y; }
+                    else S3mVibrato(k, c == 0x08 ? 5 : 7);
+                    break;
+                case 0x09:
+                    if (--k.TremorCnt < 0) { k.TremorOn = !k.TremorOn; k.TremorCnt = k.TremorOn ? x : y; }
+                    if (!k.TremorOn) k.TempVol = 0;
+                    break;
+                case 0x0A: if (n % 3 != 0) Arpeggio(k, n % 3 == 1 ? x : y); break;
+                case 0x0B: if (n > 0) S3mVibrato(k, 5); S3mVolSlide(k, n, x, y); break;
+                case 0x0C: if (n > 0) S3mPorta(k); S3mVolSlide(k, n, x, y); break;
+                case 0x11:
+                    if (y == 0) break;
+                    if (k.RetrigCnt > 0 && k.RetrigCnt % y == 0) { k.Vol = RetrigVol(k.Vol, x); k.StartPos = 0; Fire(v); }
+                    k.RetrigCnt++;
+                    break;
+                case 0x12:
+                    if (n == 0) break;
+                    int m = PtWave(k.TremWave, k.TremPos) * y;
+                    k.TempVol = Math.Clamp(k.Vol + (m >= 0 ? m >> 6 : -(-m >> 6)), 0, 64);
+                    k.TremPos = (k.TremPos + x) & 63;
+                    break;
+                case 0x13: if (x == 0xC && y > 0 && n == y) k.Vol = 0; break;
+            }
+        }
+
         // ── Rendering between ticks ──────────────────────────────────────────
         bool ModeRender(float[][] L, float[][] R, int n, Interp interp)
         {
@@ -484,9 +611,18 @@ namespace WDE.PedalTracker
             "(MIDI, ignored)", "Next block (ignored)", "Replay line (ignored)", "Delay / retrigger",
         };
 
+        static readonly string[] S3mCmds =
+        {
+            "(no effect)", "A  Speed", "B  Position jump (ignored)", "C  Pattern break (ignored)", "D  Volume slide", "E  Slide down",
+            "F  Slide up", "G  Tone portamento", "H  Vibrato", "I  Tremor", "J  Arpeggio", "K  Vibrato + volume slide",
+            "L  Portamento + volume slide", "M  (no effect)", "N  (no effect)", "O  Sample offset (x256)", "P  (no effect)",
+            "Q  Retrigger + volume", "R  Tremolo", "S  Extended", "T  Tempo (ignored)", "U  Fine vibrato",
+            "V  Global volume (ignored)", "W  (no effect)", "X  Pan (ignored)", "Y  (no effect)", "Z  (no effect)",
+        };
+
         string DescribeModeCmd(int cmd)
         {
-            var names = _mode == MODE_MED ? MedCmds : PtCmds;
+            var names = _mode == MODE_MED ? MedCmds : _mode == MODE_S3M ? S3mCmds : PtCmds;
             return cmd < names.Length ? string.Format("{0:X2}  {1}", cmd, names[cmd]) : string.Format("{0:X2}  (no effect)", cmd);
         }
     }

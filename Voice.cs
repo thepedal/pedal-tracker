@@ -451,7 +451,7 @@ namespace WDE.PedalTracker
         }
     }
 
-    /// <summary>Per-track state of the ProTracker and OctaMED modes.</summary>
+    /// <summary>Per-track state of the tracker modes.</summary>
     internal sealed class TrackState
     {
         public int    Vol, TempVol;          // 0..64; TempVol >= 0 replaces Vol for one tick (tremolo)
@@ -464,7 +464,13 @@ namespace WDE.PedalTracker
         public int    VibPos, VibSpeed, VibDepth, VibWave, VibShift;
         public int    TremPos, TremSpeed, TremDepth, TremWave;
         public int    DelayTick, RetrigTicks;
-        public bool   DelayRetrig;
+        public bool   DelayRetrig, DelayNote;
+        // Scream Tracker 3
+        public int    Mem, OffMem;           // memory shared by most commands; Oxx memory
+        public int    C2;                    // S2x sample rate at C-4, 0 = the wave's own
+        public int    DelayVol;              // volume that arrives with a delayed row, -1 = none
+        public int    RetrigCnt;             // ticks since Qxy last played the note
+        public int    TremorCnt; public bool TremorOn;
         public int    InitHold, InitDecay, HoldLeft, Decay, Fade;
 
         public TrackState() => Reset();
@@ -476,7 +482,8 @@ namespace WDE.PedalTracker
             Fold = FoldTry = 0; NoteMidi = -1; Fine = StartPos = Offset = 0; PortaSpeed = 0;
             VibPos = VibSpeed = VibDepth = VibWave = 0; VibShift = 5;
             TremPos = TremSpeed = TremDepth = TremWave = 0;
-            DelayTick = -1; RetrigTicks = 0; DelayRetrig = false;
+            DelayTick = -1; RetrigTicks = 0; DelayRetrig = DelayNote = false;
+            Mem = OffMem = C2 = RetrigCnt = TremorCnt = 0; TremorOn = false; DelayVol = -1;
             InitHold = InitDecay = Decay = Fade = 0; HoldLeft = -1;
         }
     }

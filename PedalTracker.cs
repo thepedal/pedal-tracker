@@ -61,7 +61,7 @@ namespace WDE.PedalTracker
         OutputCount = MAX_VOICES + 1)]      // master + one per track
     public partial class PedalTrackerMachine : IBuzzMachine, INotifyPropertyChanged, IDisposable
     {
-        internal const string Version = "2.0.0";
+        internal const string Version = "2.1.0";
 
         // ── Constants ────────────────────────────────────────────────────────
         public const int MAX_VOICES = 16;        // matches Matilde's track limit
@@ -692,18 +692,18 @@ namespace WDE.PedalTracker
         [ParameterDecl(
             Name              = "Mode",
             Description       = "Tracker mode: effect commands, volume scale and timing",
-            ValueDescriptions = new[] { "Matilde", "ProTracker", "OctaMED" },
+            ValueDescriptions = new[] { "Matilde", "ProTracker", "OctaMED", "Scream Tracker 3" },
             DefValue          = 0)]
         public int ModeParam
         {
             get => _mode;
-            set { value = Math.Clamp(value, 0, 2); if (_mode == value) return; _mode = value; _modeDirty = true; }
+            set { value = Math.Clamp(value, 0, 3); if (_mode == value) return; _mode = value; _modeDirty = true; }
         }
         volatile int _mode = MODE_MATILDE;
 
         [ParameterDecl(
             Name        = "Speed",
-            Description = "Ticks per row in ProTracker and OctaMED modes",
+            Description = "Ticks per row in the tracker modes (not Matilde)",
             MinValue    = 1,
             MaxValue    = 32,
             DefValue    = 6)]
@@ -722,7 +722,7 @@ namespace WDE.PedalTracker
 
         [ParameterDecl(
             Name              = "Retrigger",
-            Description       = "ProTracker and OctaMED modes: fade the old note out briefly, or cut straight to the new one",
+            Description       = "Tracker modes (not Matilde): fade the old note out briefly, or cut straight to the new one",
             ValueDescriptions = new[] { "Soft", "Instant" },
             DefValue          = 0)]
         public int RetriggerParam { get; set; } = 0;

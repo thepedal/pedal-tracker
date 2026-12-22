@@ -13,20 +13,31 @@ It plays in one of two ways, chosen with the **Emulation** switch:
   back through a model of a classic sampler, an Amiga or Atari computer, or a
   budget sampling keyboard, or through a converter you set up yourself.
 
-Its **Mode** sets how patterns are read: Matilde (the default), ProTracker or
-OctaMED. The two choices are independent.
+Its **Mode** sets how patterns are read: Matilde (the default), ProTracker,
+OctaMED or Scream Tracker 3. The two choices are independent.
 
-> **Status: v2.0.0.** Tested offline only; not yet played in ReBuzz. In Matilde
-> mode the output is still bit-identical to 1.7.3 with Emulation off.
+> **Status: v2.1.0.** Tested offline only; not yet played in ReBuzz. 2.0.0 has
+> been played there in Matilde, ProTracker and OctaMED modes. In Matilde mode the
+> output is still bit-identical to 1.7.3 with Emulation off.
 
 ---
+
+## What's new in 2.1.0
+
+- **Scream Tracker 3 mode.** The commands are its letters by number (`01` = A ...
+  `1A` = Z), with its finer slides, shared command memory, tremor and retrigger
+  with volume. See *Scream Tracker 3 commands*.
+- **No more tick at note changes with Emulation on.** On models whose
+  output stage saturates (most samplers, but not the Amigas), each new note began
+  with one odd sample and a small level shift that faded out.
+  Existing songs with those models change by only that much.
 
 ## What's new in 2.0.0
 
 - **ProTracker and OctaMED modes.** A new **Mode** parameter changes the effect
   commands, the volume scale (00-40, linear) and the timing: each row is split
   into **Speed** ticks, and effects run on every tick. Old songs open in Matilde
-  mode and play as before. See *ProTracker and OctaMED modes*.
+  mode and play as before. See *The tracker modes*.
 - **Amiga rate "as the wave".** On the Amiga models, Rate can now leave each
   sample at its own rate, as a tracker module does. Samples that came from a
   module then play back byte for byte, without an extra resampling.
@@ -167,9 +178,9 @@ not just at row boundaries. Note delay reuses the same anti-click envelope
 as a normal trigger, so a delayed note on top of a still-sustaining voice
 remains click-free.
 
-## ProTracker and OctaMED modes
+## The tracker modes
 
-The tables above describe Matilde mode. In the other two modes:
+The tables above describe Matilde mode. In the other modes:
 
 - **Timing.** A row lasts one ReBuzz tick and is split into **Speed** ticks.
   A module's line at tempo 125 and speed 6 is BPM 125, TPB 4, Speed 6. At speed 3
@@ -182,7 +193,7 @@ The tables above describe Matilde mode. In the other two modes:
 - **Commands last for one row.** `00` with an argument is an arpeggio.
 - **Both effect columns work together**, so one row can hold two commands.
 - **An argument of FF can't be entered** (columns stop at FE). Write `9FF` as `9FE`,
-  and OctaMED's `FFF` as a note-off.
+  OctaMED's `FFF` as a note-off, and Scream Tracker's `DFF` as `DEF`.
 - **Song-wide commands do nothing here:** tempo, jumps, breaks and pattern loops
   belong to ReBuzz's sequencer. A speed command changes only this machine, until
   the next one, until the Speed parameter moves, or until Play is pressed again.
@@ -239,6 +250,31 @@ Not supported: tempo and the other `0F` commands, `0B`, `0E`, `10`, `16`, `1C`-`
 **MED Options** matches the module's settings: whether `0C` is decimal (OctaMED's
 default) or hex, and whether slides also run on the first tick (OctaMED) or skip
 it (as ProTracker does).
+
+### Scream Tracker 3 commands
+
+| Cmd | | Effect |
+|---|---|---|
+| `01 xx` | A | Ticks per row |
+| `04 xy` | D | Volume slide: `x0` up, `0y` down, `xF` fine up, `Fy` fine down |
+| `05 xx` / `06 xx` | E / F | Slide down / up. `Fx` = fine, `Ex` = extra fine |
+| `07 xx` | G | Tone portamento to the note |
+| `08 xy` / `15 xy` | H / U | Vibrato / fine vibrato |
+| `09 xy` | I | Tremor: x+1 ticks on, y+1 ticks off |
+| `0A xy` | J | Arpeggio: note, +x, +y |
+| `0B xy` / `0C xy` | K / L | Vibrato / portamento with a volume slide |
+| `0F xx` | O | Start at sample xx * 256. Past the end of an unlooped wave: silence |
+| `11 xy` | Q | Retrigger every y ticks, changing the volume by x |
+| `12 xy` | R | Tremolo |
+| `13 2x` | S2 | Finetune |
+| `13 3x` / `13 4x` | S3 / S4 | Vibrato / tremolo waveform |
+| `13 Cx` / `13 Dx` | SC / SD | Cut the note / delay the row, x ticks |
+
+`00` as the argument repeats the last one. As in Scream Tracker, D, E, F, I, J, K, L,
+Q, R and S share one memory; G, O and H/U have their own.
+
+Not supported: B, C, T, V (song-wide), S8 and X (pan: use the connection, or one
+Pedal Tracker per position), S1, SA, SB, SE, SF, M, N, P, W, Y and Z.
 
 ## Outputs, mutes and import
 
@@ -475,7 +511,7 @@ parameters, which only the Custom model uses (DAC Level and Dry/Wet apply to
 every model). Next come the model parameters: **Model**, **Rate**,
 **Tone**, **Reso**, **Grit**, **Age**, **Variant** and **Stereo** (see
 *Character controls*). Last come **Mode**, **Speed**, **MED Options** and
-**Retrigger** (see *ProTracker and OctaMED modes*); the last three do nothing in
+**Retrigger** (see *The tracker modes*); the last three do nothing in
 Matilde mode.
 
 **Songs saved with Pedal Tracker DAC v1.0** have no Model setting, so they open with the default
@@ -518,7 +554,7 @@ The Custom parameters:
 
 Every other preset turns Emulation on. A preset from ReBuzz's preset menu carries every global parameter, so it also
 resets Master, the mutes, Interpolation and **Mode** to their defaults. In a
-ProTracker or OctaMED song, pick the machine on the panel instead. To change the
+module song, pick the machine on the panel instead. To change the
 bank, edit the table in `gen_presets.py` and run it. It also checks the table
 against the parameter declarations (`--check` checks only).
 
@@ -575,7 +611,7 @@ referenced from the install folder).
 |---|---|
 | `PedalTracker.cs` | machine: parameters, setters, `Work()`, clean / emulated switching, menu |
 | `Voice.cs` | per-track voice state and the clean renderer |
-| `TrackerModes.cs` | the ProTracker and OctaMED modes: ticks, periods and commands |
+| `TrackerModes.cs` | the ProTracker, OctaMED and Scream Tracker 3 modes: ticks, periods and commands |
 | `Interpolation.cs` | six interpolation kernels, including the sinc tables |
 | `Wavetable.cs` | wave snapshots, multi-layer aware |
 | `MatildeImport.cs` | pattern import |

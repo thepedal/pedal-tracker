@@ -117,7 +117,7 @@ namespace WDE.PedalTracker
         {
             var d    = v.Dac;
             var snap = v.Snap;
-            if (d.NeedsReset) d.Reset(v.Pos);
+            if (d.NeedsReset) { d.Reset(v.Pos); d.DrvL = d.DrvR = DriveRest(in p); }
 
             var dev = snap.Device;
             if (!ReferenceEquals(d.Dev, dev))
@@ -221,6 +221,7 @@ namespace WDE.PedalTracker
                             break;
                         }
                         d.Reset(v.Pos);
+                        d.DrvL = d.DrvR = DriveRest(in p);
                         d.Dev  = dev;
                         baseL  = baseR = 0f;
                         dL = dev.L; dR = dev.R; mono = dev.IsMono;
@@ -538,10 +539,15 @@ namespace WDE.PedalTracker
         // Output stage: cubic soft clip with first-order antiderivative
         // anti-aliasing, a little asymmetry, and a DC blocker.
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        // The drive stage's input when nothing plays.  A note has to start from
+        // it: starting from 0 made one odd sample at each retrigger.
+        static float DriveRest(in DacBlock p) => 0.25f * p.Drive;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static float Drive(float x, in DacBlock p, ref float prev, ref float hx, ref float hy)
         {
             float gain = 1f + 15f * p.Drive * p.Drive;
-            float bias = 0.25f * p.Drive;
+            float bias = DriveRest(in p);
             float u  = x * gain + bias;
             float du = u - prev;
             float y  = (du > 1e-4f || du < -1e-4f)

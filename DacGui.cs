@@ -246,8 +246,8 @@ namespace WDE.PedalTracker
             _modelName = new Rect(52, 52, 796, 60);
 
             // Title row: the tracker mode (independent of the emulation)
-            AddSelector(Group.Always, "MODE", "Mode", m => m.ModeParam, PedalTrackerMachine.ModeNames, new Rect(310, 12, 120, 28), Teal, TealDim);
-            AddSelector(Group.Always, "RETRIG", "Retrigger", m => m.RetriggerParam, new[] { "Soft", "Instant" }, new Rect(494, 12, 90, 28), Teal, TealDim);
+            AddSelector(Group.Always, "MODE", "Mode", m => m.ModeParam, PedalTrackerMachine.ModeNames, new Rect(290, 12, 146, 28), Teal, TealDim);
+            AddSelector(Group.Always, "RETRIG", "Retrigger", m => m.RetriggerParam, new[] { "Soft", "Instant" }, new Rect(500, 12, 90, 28), Teal, TealDim);
 
             // ── Model mode: Character ───────────────────────────────────────
             var G = Group.Model;
