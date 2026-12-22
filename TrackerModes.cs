@@ -70,6 +70,19 @@ namespace WDE.PedalTracker
                 int spt = host?.MasterInfo?.SamplesPerTick ?? 0;
                 if (spt > 0) _rowLen = spt;
             }
+            else
+            {
+                // A tempo change on the Master takes effect one block into its
+                // row.  ReBuzz then gives that row its new length and moves its
+                // own position to match; follow both, or the ticks of this row
+                // keep the old tempo's spacing.
+                var mi = host?.MasterInfo;
+                if (mi != null && mi.SamplesPerTick > 0 && mi.SamplesPerTick != _rowLen)
+                {
+                    _rowLen = mi.SamplesPerTick;
+                    _rowPos = mi.PosInTick;
+                }
+            }
 
             for (int t = 0; t < MAX_VOICES; t++)
             {

@@ -17,11 +17,20 @@ Its **Mode** sets how patterns are read: Matilde (the default), ProTracker,
 OctaMED, Scream Tracker 3, Impulse Tracker, FastTracker 1 or FastTracker 2. The
 two choices are independent.
 
-> **Status: v2.4.0.** The two FastTracker modes have been tested offline only,
-> against OpenMPT and xmp. The other modes have been played in ReBuzz. In Matilde
-> mode the output is still bit-identical to 1.7.3 with Emulation off.
+> **Status: v2.4.1.** The tempo fix has been checked in ReBuzz: a recording matches
+> the offline tests to 1 step of 16-bit rounding. FastTracker 2 mode has played a
+> whole converted song in ReBuzz, but many of its commands have been tested offline
+> only, and so has FastTracker 1 mode. The other modes have been played in ReBuzz. In
+> Matilde mode the output is still bit-identical to 1.7.3 with Emulation off.
 
 ---
+
+## What's new in 2.4.1
+
+- **Tempo changes in the tracker modes.** On a row where the tempo changes, the
+  ticks now follow the new tempo. They kept the old spacing before, so slides,
+  vibrato, cuts and delays on that row came early or late. Songs whose tempo
+  doesn't change sound the same as before.
 
 ## What's new in 2.4.0
 
