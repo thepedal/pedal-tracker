@@ -16,9 +16,9 @@ It plays in one of two ways, chosen with the **Emulation** switch:
 Its **Mode** sets how patterns are read: Matilde (the default), ProTracker,
 OctaMED or Scream Tracker 3. The two choices are independent.
 
-> **Status: v2.1.0.** Tested offline only; not yet played in ReBuzz. 2.0.0 has
-> been played there in Matilde, ProTracker and OctaMED modes. In Matilde mode the
-> output is still bit-identical to 1.7.3 with Emulation off.
+> **Status: v2.1.0.** Played in ReBuzz in all four modes. Not every tracker
+> command has been tried there; the rest are tested offline. In Matilde mode
+> the output is still bit-identical to 1.7.3 with Emulation off.
 
 ---
 
