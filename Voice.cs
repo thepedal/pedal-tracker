@@ -525,6 +525,23 @@ namespace WDE.PedalTracker
         public int    Cutoff, Resonance;     // Zxx: 0..127; 127 and 0 = filter off
         public bool   FltDirty;              // coefficients need working out
         public double FltA, FltB, FltC, FltL1, FltL2, FltR1, FltR2;
+        // FastTracker 2
+        public readonly int[] FtMem = new int[40];   // last argument of each command that has a memory
+        public int    FtNote, FtVc;          // this row's note and volume column (-1 = empty)
+        public bool   FtIns;                 // this row has a wave number
+        public int    DefVol;                // volume of the wave that is playing
+        public XmInstrument Ins;             // its envelope and so on, or null
+        public bool   KeyOff;
+        public double OutPer;                // the period and volume that are heard
+        public int    OutVol;
+        public WaveSnapshot FtSnap;          // the wave of the last note, and the finetune it had
+        public int    FtFine, FtVk, PortaDir;
+        public bool   FtArp, FtVib;          // the last row had an arpeggio / vibrato command
+        public double NoteSemi;              // the note, in semitones above C-4 at 8363 Hz
+        public int    FadeVol, FadeSpeed;
+        public int    EnvTick, EnvPos, EnvAmp, EnvStep;
+        public int    AvPos, AvAmp, AvSweep; // auto-vibrato
+        public float  VolTo, VolStep;        // volume ramp
         public int    InitHold, InitDecay, HoldLeft, Decay, Fade;
 
         public TrackState() => Reset();
@@ -540,6 +557,8 @@ namespace WDE.PedalTracker
             Mem = OffMem = C2 = RetrigCnt = TremorCnt = 0; TremorOn = false; DelayVol = -1;
             System.Array.Clear(ItMem); ChanVol = 64; Gliss = RowNote = false;
             Cutoff = 127; Resonance = 0; FltDirty = false; FltL1 = FltL2 = FltR1 = FltR2 = 0;
+            System.Array.Clear(FtMem); FtNote = 0; FtVc = -1; FtIns = KeyOff = FtArp = FtVib = false; NoteSemi = OutPer = 0; OutVol = 64; FtSnap = null; FtFine = 999; FtVk = PortaDir = 0; DefVol = 64; Ins = null;
+            FadeVol = 32768; FadeSpeed = 0; EnvTick = 0xFFFF; EnvPos = EnvAmp = EnvStep = 0; AvPos = AvAmp = AvSweep = 0; VolTo = 1f; VolStep = 0;
             InitHold = InitDecay = Decay = Fade = 0; HoldLeft = -1;
         }
     }

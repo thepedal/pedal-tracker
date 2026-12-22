@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 thepedal
+//
+// Pedal Tracker - FastTracker 2 instrument settings (v2.4): the volume
+// envelope, fade-out and auto-vibrato of each wave.  ReBuzz saves them with the
+// song through the MachineState property.
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+
+namespace WDE.PedalTracker
+{
+    /// <summary>One wave's settings.  Public and settable for the XML serializer.</summary>
+    public class XmInstrument
+    {
+        public int   Wave { get; set; }
+        /// <summary>Tick, value (0..64), tick, value, ...  Empty = no envelope.</summary>
+        public int[] Envelope { get; set; } = Array.Empty<int>();
+        /// <summary>Point numbers from 0; -1 = none.</summary>
+        public int   Sustain { get; set; } = -1;
+        public int   LoopStart { get; set; } = -1;
+        public int   LoopEnd { get; set; } = -1;
+        public int   Fadeout { get; set; }
+        public int   VibType { get; set; }
+        public int   VibSweep { get; set; }
+        public int   VibDepth { get; set; }
+        public int   VibRate { get; set; }
+
+        internal int  Points      => Envelope.Length / 2;
+        internal int  X(int i)    => Envelope[i * 2];
+        internal int  Y(int i)    => Envelope[i * 2 + 1];
+        internal bool HasEnvelope => Envelope.Length >= 2;
+        internal bool HasSustain  => Sustain >= 0;
+        internal bool Loop        => LoopEnd >= 0;
+
+        /// <summary>A copy that the audio thread can use without checks.</summary>
+        internal XmInstrument Clean()
+        {
+            var e = (Envelope ?? Array.Empty<int>()).ToArray();
+            if (e.Length % 2 == 1) Array.Resize(ref e, e.Length - 1);
+            int n = e.Length / 2;
+            for (int i = 0; i < n; i++)
+            {
+                e[i * 2] = Math.Clamp(e[i * 2], i == 0 ? 0 : e[i * 2 - 2], 65535);
+                e[i * 2 + 1] = Math.Clamp(e[i * 2 + 1], 0, 64);
+            }
+            bool loop = LoopStart >= 0 && LoopEnd >= LoopStart && LoopEnd < n;
+            return new XmInstrument
+            {
+                Wave = Wave, Envelope = e, Sustain = Sustain < n ? Math.Max(-1, Sustain) : -1,
+                LoopStart = loop ? LoopStart : -1, LoopEnd = loop ? LoopEnd : -1,
+                Fadeout = Math.Clamp(Fadeout, 0, 32768), VibType = Math.Clamp(VibType, 0, 3),
+                VibSweep = Math.Clamp(VibSweep, 0, 255), VibDepth = Math.Clamp(VibDepth, 0, 255), VibRate = Math.Clamp(VibRate, 0, 255),
+            };
+        }
+    }
+
+    public class TrackerState
+    {
+        public List<XmInstrument> Instruments { get; set; } = new List<XmInstrument>();
+    }
+
+    public partial class PedalTrackerMachine
+    {
+        volatile XmInstrument[] _ftInst;        // by wave number; replaced as a whole
+        int _ftCount;
+
+        /// <summary>Saved with the song by ReBuzz.  Null when there is nothing to save.</summary>
+        public TrackerState MachineState
+        {
+            get
+            {
+                var a = _ftInst;
+                return a == null ? null : new TrackerState { Instruments = a.Where(i => i != null).ToList() };
+            }
+            set => SetInstruments(value?.Instruments);
+        }
+
+        void SetInstruments(List<XmInstrument> list)
+        {
+            XmInstrument[] a = null;
+            int n = 0;
+            foreach (var i in list ?? new List<XmInstrument>())
+            {
+                if (i == null || i.Wave < 1 || i.Wave > 200) continue;
+                a ??= new XmInstrument[201];
+                if (a[i.Wave] == null) n++;
+                a[i.Wave] = i.Clean();
+            }
+            _ftCount = n;
+            _ftInst = a;
+        }
+
+        void LoadXmInstruments()
+        {
+            try
+            {
+                var d = new Microsoft.Win32.OpenFileDialog
+                {
+                    Filter = "FastTracker 2 modules (*.xm)|*.xm|All files (*.*)|*.*",
+                    Title = "Load instrument envelopes",
+                };
+                if (d.ShowDialog() != true) return;
+                var list = XmFile.ReadInstruments(File.ReadAllBytes(d.FileName));
+                SetInstruments(list);
+                System.Windows.MessageBox.Show(
+                    $"{list.Count} instruments have a volume envelope or auto-vibrato.\n\n" +
+                    "Instrument 1 goes with wave 1, and so on. They are saved with the song.", "Pedal Tracker");
+            }
+            catch (Exception ex)
+            {
+                System.Windows.MessageBox.Show("That file could not be read as an .xm module.\n\n" + ex.Message, "Pedal Tracker");
+            }
+        }
+    }
+
+    /// <summary>Reads the instrument settings, and nothing else, from an .xm file.</summary>
+    internal static class XmFile
+    {
+        public static List<XmInstrument> ReadInstruments(byte[] b)
+        {
+            if (b.Length < 336 || System.Text.Encoding.ASCII.GetString(b, 0, 17) != "Extended Module: ")
+                throw new InvalidDataException("The .xm header is missing.");
+            int U16(int o) => BitConverter.ToUInt16(b, o);
+            int I32(int o) => BitConverter.ToInt32(b, o);
+            int Size(int o, int min)
+            {
+                int s = I32(o);
+                if (s < min || s > b.Length - o) throw new InvalidDataException("The file is damaged or cut short.");
+                return s;
+            }
+            if (U16(58) < 0x0104) throw new InvalidDataException("Only .xm version 1.04 is supported.");
+
+            int patterns = U16(70), count = U16(72), p = 60 + Size(60, 20);
+            for (int i = 0; i < patterns; i++) p += Size(p, 9) + U16(p + 7);
+
+            var list = new List<XmInstrument>();
+            for (int i = 1; i <= count && p + 29 <= b.Length; i++)
+            {
+                int size = Size(p, 29), samples = U16(p + 27), next = p + size;
+                if (samples > 0)
+                {
+                    int head = I32(p + 29);
+                    if (size >= 241)
+                    {
+                        int flags = b[p + 233], n = Math.Min(12, (int)b[p + 225]);
+                        var x = new XmInstrument
+                        {
+                            Wave = i, Fadeout = U16(p + 239),
+                            VibType = b[p + 235], VibSweep = b[p + 236], VibDepth = b[p + 237], VibRate = b[p + 238],
+                        };
+                        if ((flags & 1) != 0 && n > 0)
+                        {
+                            x.Envelope = new int[n * 2];
+                            for (int k = 0; k < n * 2; k++) x.Envelope[k] = U16(p + 129 + k * 2);
+                            if ((flags & 2) != 0) x.Sustain = b[p + 227];
+                            if ((flags & 4) != 0) { x.LoopStart = b[p + 228]; x.LoopEnd = b[p + 229]; }
+                        }
+                        if (x.HasEnvelope || x.VibDepth > 0) list.Add(x);
+                    }
+                    long data = 0;
+                    for (int s = 0; s < samples; s++) data += (uint)I32(next + s * head);
+                    if (next + (long)samples * head + data > b.Length + 4L) throw new InvalidDataException("The file is damaged or cut short.");
+                    next += (int)(samples * head + data);
+                }
+                p = next;
+            }
+            return list;
+        }
+    }
+}

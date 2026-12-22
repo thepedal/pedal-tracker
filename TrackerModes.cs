@@ -2,7 +2,8 @@
 // Copyright (c) 2026 thepedal
 //
 // Pedal Tracker - ProTracker, OctaMED, Scream Tracker 3 and Impulse Tracker modes.
-// (Impulse Tracker's own commands are in ImpulseMode.cs.)
+// (Impulse Tracker's own commands are in ImpulseMode.cs, FastTracker 2 is in
+// FastMode.cs.  FastTracker 1 uses ProTracker's commands without its pitch limits.)
 //
 // In Matilde mode (the default) effects run once per row, in PedalTracker.cs.
 // In the modes here each row is split into Speed ticks, as the old trackers
@@ -34,11 +35,12 @@ namespace WDE.PedalTracker
 {
     public partial class PedalTrackerMachine
     {
-        internal const int MODE_MATILDE = 0, MODE_PT = 1, MODE_MED = 2, MODE_S3M = 3, MODE_IT = 4;
-        internal static readonly string[] ModeNames = { "Matilde", "ProTracker", "OctaMED", "Scream Tracker 3", "Impulse Tracker" };
+        internal const int MODE_MATILDE = 0, MODE_PT = 1, MODE_MED = 2, MODE_S3M = 3, MODE_IT = 4, MODE_FT1 = 5, MODE_FT2 = 6;
+        internal static readonly string[] ModeNames = { "Matilde", "ProTracker", "OctaMED", "Scream Tracker 3", "Impulse Tracker",
+                                                        "FastTracker 1", "FastTracker 2" };
         const double PAL = 3546895.0;
         const double ST3 = 14317056.0;      // Scream Tracker's clock: periods are four times finer
-        bool Letters => _mode >= MODE_S3M;  // commands are letters, 01 = A
+        bool Letters => _mode == MODE_S3M || _mode == MODE_IT;  // commands are letters, 01 = A
         double Clk => Letters ? ST3 : PAL;
 
         // ── Row and tick clock ───────────────────────────────────────────────
@@ -84,7 +86,7 @@ namespace WDE.PedalTracker
                     }
                     else if (newRow) { v.ActiveCmd[s] = 0; v.ActiveArg[s] = 0; }
                 }
-                RowStart(v);
+                if (_mode == MODE_FT2) FtRow(v); else RowStart(v);
                 RunTick(v, _tick);
             }
         }
@@ -229,6 +231,7 @@ namespace WDE.PedalTracker
             snap = WavetableAccess.PickLayerForNote(layers, midi);
             if (snap == null || snap.SampleRate <= 0) return 0;
 
+            if (_mode == MODE_FT2) { v.Trk.FoldTry = 1; return FtPeriod(snap, midi, v.Trk.Fine); }
             if (_mode == MODE_IT) { v.Trk.FoldTry = 1; return ST3 / (snap.SampleRate * Math.Pow(2.0, (midi - snap.RootNote) / 12.0)); }
             if (_mode == MODE_S3M) { v.Trk.FoldTry = 1; return St3Period(midi - snap.RootNote, v.Trk.C2 > 0 ? v.Trk.C2 : snap.SampleRate); }
 
@@ -244,7 +247,7 @@ namespace WDE.PedalTracker
                 p = (exact ? whole : root) * Math.Pow(2.0, -d / 12.0 - ft / 96.0);
                 if (exact) p = Math.Round(p);
             }
-            if (fold == 0) { fold = 1; while (p * fold < 113.0) fold *= 2; }
+            if (fold == 0) { fold = 1; while (p * fold < (_mode == MODE_FT1 ? 28.0 : 113.0)) fold *= 2; }
             v.Trk.FoldTry = fold;
             return p * fold;
         }
@@ -259,25 +262,25 @@ namespace WDE.PedalTracker
 
             k.Fold = k.FoldTry;
             k.Per = k.NotePer = per;
-            k.Target = 0;
+            if (_mode != MODE_FT2) k.Target = 0;
             if (_mode == MODE_IT) { k.VibPos = 0; k.TremPos = 0; }
-            if (_mode == MODE_MED || k.VibWave < 4) k.VibPos = 0;
-            if (_mode == MODE_MED || k.TremWave < 4) k.TremPos = 0;
+            if (_mode == MODE_MED || (k.VibWave < 4 && _mode != MODE_FT2)) k.VibPos = 0;
+            if (_mode == MODE_MED || (k.TremWave < 4 && _mode != MODE_FT2)) k.TremPos = 0;
             k.HoldLeft = _mode == MODE_MED && k.InitHold > 0 ? k.InitHold : -1;
             k.Decay = k.InitDecay; k.Fade = 0;
             k.Gain = Math.Max(1f, snap.Volume);
 
             int pos = k.StartPos;
             if (pos >= snap.Length && _mode == MODE_IT && !ItOld) pos = 0;     // ignored
-            else if (pos >= snap.Length && Letters)
+            else if (pos >= snap.Length && (Letters || _mode == MODE_FT2))
             {
-                if (!snap.Looped) { v.TargetGain = 0f; v.HasPendingTrigger = false; v.PendingSnap = null; return; }   // nothing left to play
+                if (!snap.Looped || _mode == MODE_FT2) { v.TargetGain = 0f; v.HasPendingTrigger = false; v.PendingSnap = null; return; }   // nothing left to play
                 pos = snap.LoopStart + (pos - snap.LoopStart) % Math.Max(1, snap.LoopEnd - snap.LoopStart);
             }
             else if (pos >= snap.Length)
                 pos = _mode == MODE_MED ? 0 : snap.Looped ? snap.LoopStart : snap.Length - 1;
 
-            double inc = Clk * k.Fold / (per * _engineRate);
+            double inc = _mode == MODE_FT2 ? FtHz(per) / _engineRate : Clk * k.Fold / (per * _engineRate);
             bool sounding = v.Active && v.CurrentGain > 1e-3f;
             _triggerSuccess++;
 
@@ -349,11 +352,12 @@ namespace WDE.PedalTracker
             else                  { k.Per -= k.PortaSpeed; if (k.Per <= k.Target) { k.Per = k.Target; k.Target = 0; } }
         }
 
-        void SlideUp(TrackState k, int a)   => k.Per = Math.Max(Math.Min(113.0, k.Per), k.Per - a);
-        void SlideDown(TrackState k, int a) => k.Per = _mode == MODE_MED ? k.Per + a : Math.Min(Math.Max(856.0, k.Per), k.Per + a);
+        void SlideUp(TrackState k, int a)   => k.Per = _mode == MODE_FT1 ? Math.Max(28.0, k.Per - a) : Math.Max(Math.Min(113.0, k.Per), k.Per - a);
+        void SlideDown(TrackState k, int a) => k.Per = _mode == MODE_MED || _mode == MODE_FT1 ? k.Per + a : Math.Min(Math.Max(856.0, k.Per), k.Per + a);
 
         void RunTick(Voice v, int n)
         {
+            if (_mode == MODE_FT2) { FtTick(v, n); return; }
             var k = v.Trk;
             if (_mode == MODE_MED && k.HoldLeft >= 0 && --k.HoldLeft < 0)
             {
@@ -396,7 +400,11 @@ namespace WDE.PedalTracker
 
         void Arpeggio(TrackState k, int semis)
         {
-            if (semis > 0) k.ArpPer = Whole(k, (_mode == MODE_MED ? k.NotePer : k.Per) * Math.Pow(2.0, -semis / 12.0));
+            if (semis <= 0) return;
+            // ProTracker and FastTracker 1 look the notes up in the period table.
+            int i = (_mode == MODE_PT || _mode == MODE_FT1) && k.Fold == 1 && k.Per == Math.Floor(k.Per) ? Array.IndexOf(Std, (int)k.Per) : -1;
+            if (i >= 0 && i + semis < Std.Length) k.ArpPer = Std[i + semis];
+            else k.ArpPer = Whole(k, (_mode == MODE_MED ? k.NotePer : k.Per) * Math.Pow(2.0, -semis / 12.0));
         }
 
         void PtTick(Voice v, TrackState k, int n, int c, int a, int x, int y)
@@ -410,19 +418,20 @@ namespace WDE.PedalTracker
                 case 0x05: if (n > 0) { SlidePorta(k); SlideVol(k, a); } break;
                 case 0x04:
                 case 0x06:
-                    if (n == 0) break;
+                    if (n == 0 && _mode != MODE_FT1) break;
                     if (c == 0x04) { if (x > 0) k.VibSpeed = x; if (y > 0) k.VibDepth = y; }
                     int w = PtWave(k.VibWave, k.VibPos) * k.VibDepth;
                     k.Bend += w >= 0 ? w >> 7 : -(-w >> 7);
+                    if (n == 0) break;                      // FastTracker 1 only: heard, but not moved yet
                     k.VibPos = (k.VibPos + k.VibSpeed) & 63;
                     if (c == 0x06) SlideVol(k, a);
                     break;
                 case 0x07:
-                    if (n == 0) break;
+                    if (n == 0 && _mode != MODE_FT1) break;
                     if (x > 0) k.TremSpeed = x; if (y > 0) k.TremDepth = y;
                     int m = PtWave(k.TremWave, k.TremPos) * k.TremDepth;
                     k.TempVol = Math.Clamp(k.Vol + (m >= 0 ? m >> 6 : -(-m >> 6)), 0, 64);
-                    k.TremPos = (k.TremPos + k.TremSpeed) & 63;
+                    if (n > 0) k.TremPos = (k.TremPos + k.TremSpeed) & 63;
                     break;
                 case 0x0A: if (n > 0) SlideVol(k, a); break;
                 case 0x0E:
@@ -596,7 +605,8 @@ namespace WDE.PedalTracker
                     var v = _voices[t];
                     if (!v.Active) continue;
                     any = true;
-                    RenderVoice(t, v, L[t], R[t], len, interp, emulate, in dac, at);
+                    if (_mode == MODE_FT2) FtRender(t, v, L[t], R[t], len, interp, emulate, in dac, at);
+                    else RenderVoice(t, v, L[t], R[t], len, interp, emulate, in dac, at);
                     if (_mode == MODE_IT) ItFilter(v.Trk, L[t], R[t], at, len);
                 }
                 at += len;
@@ -633,7 +643,7 @@ namespace WDE.PedalTracker
 
         string DescribeModeCmd(int cmd)
         {
-            var names = _mode == MODE_MED ? MedCmds : _mode == MODE_S3M ? S3mCmds : _mode == MODE_IT ? ItCmds : PtCmds;
+            var names = _mode == MODE_MED ? MedCmds : _mode == MODE_S3M ? S3mCmds : _mode == MODE_IT ? ItCmds : _mode == MODE_FT2 ? FtCmds : PtCmds;
             return cmd < names.Length ? string.Format("{0:X2}  {1}", cmd, names[cmd]) : string.Format("{0:X2}  (no effect)", cmd);
         }
     }

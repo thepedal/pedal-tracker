@@ -2,7 +2,7 @@
 
   <!--
     Headless checks for the DAC engine (not deployed).
-      dotnet run --project tests/DacTests.csproj -c Release
+      cd tests, then: dotnet run -c Release
   -->
   <PropertyGroup>
     <TargetFramework>net10.0-windows</TargetFramework>
@@ -28,6 +28,7 @@
     <Compile Include="..\Models.cs" />
     <Compile Include="..\DacRender.cs" />
     <Compile Include="..\Voice.cs" />
+    <Compile Include="..\Instruments.cs" />
     <Compile Include="..\Wavetable.cs" />
     <Compile Include="..\Interpolation.cs" />
   </ItemGroup>

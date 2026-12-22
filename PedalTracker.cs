@@ -61,7 +61,7 @@ namespace WDE.PedalTracker
         OutputCount = MAX_VOICES + 1)]      // master + one per track
     public partial class PedalTrackerMachine : IBuzzMachine, INotifyPropertyChanged, IDisposable
     {
-        internal const string Version = "2.3.0";
+        internal const string Version = "2.4.0";
 
         // ── Constants ────────────────────────────────────────────────────────
         public const int MAX_VOICES = 16;        // matches Matilde's track limit
@@ -692,12 +692,13 @@ namespace WDE.PedalTracker
         [ParameterDecl(
             Name              = "Mode",
             Description       = "Tracker mode: effect commands, volume scale and timing",
-            ValueDescriptions = new[] { "Matilde", "ProTracker", "OctaMED", "Scream Tracker 3", "Impulse Tracker" },
+            ValueDescriptions = new[] { "Matilde", "ProTracker", "OctaMED", "Scream Tracker 3", "Impulse Tracker",
+                                        "FastTracker 1", "FastTracker 2" },
             DefValue          = 0)]
         public int ModeParam
         {
             get => _mode;
-            set { value = Math.Clamp(value, 0, 4); if (_mode == value) return; _mode = value; _modeDirty = true; }
+            set { value = Math.Clamp(value, 0, 6); if (_mode == value) return; _mode = value; _modeDirty = true; }
         }
         volatile int _mode = MODE_MATILDE;
 
@@ -739,6 +740,15 @@ namespace WDE.PedalTracker
         bool ItAmiga   => (ItOptionsParam & 1) != 0;
         bool ItOld     => (ItOptionsParam & 2) != 0;
         bool ItCompatG => (ItOptionsParam & 4) != 0;
+
+        // Appended in v2.4.
+        [ParameterDecl(
+            Name              = "FT Options",
+            Description       = "FastTracker 2 mode: the song's frequency table",
+            ValueDescriptions = new[] { "Linear periods", "Amiga periods" },
+            DefValue          = 0)]
+        public int FtOptionsParam { get; set; } = 0;
+        bool FtAmiga => (FtOptionsParam & 1) != 0;
 
         internal SamplerModel CurrentModel => Models.Get(_model);
         internal bool IsCustom => _model == Models.CUSTOM;
@@ -1119,6 +1129,7 @@ namespace WDE.PedalTracker
                     // Track volume — 0x80 = unity, 0x00 = silent.
                     // Matilde-compatible logarithmic scale: amplitude = (v/128)².
                     if (value == 0xFF) return "(no change)";
+                    if (_mode == MODE_FT2 && value > 0x40) return DescribeFtVolume(value);
                     if (_mode != MODE_MATILDE) return string.Format("{0:X2}  ({1} of 64)", value, Math.Min(value, 64));
                     if (value == 0x00) return "00  (silent)";
                     if (value == 0x80) return "80  (unity, 0.0 dB)";
@@ -1267,6 +1278,7 @@ namespace WDE.PedalTracker
                 // position has not moved.
                 bool play = false;
                 try { play = Buzz?.Playing ?? false; } catch { }
+                _ftPlaying = play;
                 if (play && !_wasPlaying) { newRow = true; _speedDirty = true; }
                 ModeRow(newRow);
             }
@@ -2494,6 +2506,11 @@ namespace WDE.PedalTracker
                         IsCheckable = true,
                         IsChecked   = _mode == captured,
                     });
+                }
+                if (_mode == MODE_FT2)
+                {
+                    items.Add(new MenuEntry(220, "Load instrument envelopes from an .xm file...", LoadXmInstruments));
+                    if (_ftCount > 0) items.Add(new MenuEntry(221, $"Clear instrument envelopes ({_ftCount})", () => SetInstruments(null)));
                 }
                 items.Add(new MenuEntry(202, "Sampler Emulation (" + CurrentModel.Name + ")",
                     () => WritebackParameter("Emulation", _emulation ? 0 : 1))

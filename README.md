@@ -14,13 +14,28 @@ It plays in one of two ways, chosen with the **Emulation** switch:
   budget sampling keyboard, or through a converter you set up yourself.
 
 Its **Mode** sets how patterns are read: Matilde (the default), ProTracker,
-OctaMED, Scream Tracker 3 or Impulse Tracker. The two choices are independent.
+OctaMED, Scream Tracker 3, Impulse Tracker, FastTracker 1 or FastTracker 2. The
+two choices are independent.
 
-> **Status: v2.3.0.** Impulse Tracker mode has been tested offline only, against
-> OpenMPT and xmp. The other four modes have been played in ReBuzz. In Matilde
+> **Status: v2.4.0.** The two FastTracker modes have been tested offline only,
+> against OpenMPT and xmp. The other modes have been played in ReBuzz. In Matilde
 > mode the output is still bit-identical to 1.7.3 with Emulation off.
 
 ---
+
+## What's new in 2.4.0
+
+- **FastTracker 2 mode** for `.xm` songs: linear or Amiga periods, the volume
+  column effects, a memory for each command, multi retrigger, tremor and key off.
+  See *FastTracker 2 commands*.
+- **Volume envelopes, fade-out and auto-vibrato** for each wave, loaded from the
+  `.xm` with the right-click menu and saved with the song.
+- **FastTracker 1 mode** for multichannel `.mod` files: ProTracker's commands
+  without its limits on low and high notes.
+- **FT Options**, a new parameter: Linear or Amiga periods, as in the module.
+- **ProTracker arpeggio** takes its notes from the original period table, so a few
+  of them change by up to 6 cents.
+- The project file of the headless tests didn't load. It does now.
 
 ## What's new in 2.3.0
 
@@ -210,12 +225,14 @@ The tables above describe Matilde mode. In the other modes:
 - **Volume** is 00-40 and linear. A wave number sets it from the wave's own volume;
   the Volume column and volume commands then replace it.
 - **Pitch** moves in Amiga periods (PAL), so slides, vibrato and portamento bend
-  by the amounts written in the module. A wave too fast for the Amiga is handled as
+  by the amounts written in the module. (Impulse Tracker and FastTracker 2 normally
+  use linear slides instead.) A wave too fast for the Amiga is handled as
   if it were octaves lower: in tune, with usable slides.
 - **Commands last for one row.** `00` with an argument is an arpeggio.
 - **Both effect columns work together**, so one row can hold two commands.
 - **An argument of FF can't be entered** (columns stop at FE). Write `9FF` as `9FE`,
-  OctaMED's `FFF` as a note-off, and `DFF` as `DEF` in the last two modes.
+  OctaMED's `FFF` as a note-off, and `DFF` as `DEF` in
+  Scream Tracker 3 and Impulse Tracker modes.
 - **Song-wide commands do nothing here:** tempo, jumps, breaks and pattern loops
   belong to ReBuzz's sequencer. A speed command changes only this machine, until
   the next one, until the Speed parameter moves, or until Play is pressed again.
@@ -327,6 +344,79 @@ the module: linear or Amiga slides, Old Effects, and Compatible Gxx.
 Not supported: instruments (envelopes, new note actions, fade-outs), sustain loops,
 and B, C, T, V, W (song-wide), P, X, Y, S5, S8, S9 (pan), S6, S7, SB, SE and SF. A
 track plays one note at a time.
+
+### FastTracker 1 commands
+
+The same as in ProTracker mode, with two differences: notes and slides can go below
+C-1 and above B-3 (down to period 28), and vibrato and tremolo carry on smoothly
+from row to row. Use this mode for `.mod` files with 6, 8 or more channels.
+
+### FastTracker 2 commands
+
+`00` to `0F` have the module's own numbers. Letters are counted on from there, so
+G is `10` and X is `21`.
+
+| Cmd | | Effect |
+|---|---|---|
+| `00 xy` | 0 | Arpeggio. It counts down from the end of the row, as in FastTracker |
+| `01 xx` / `02 xx` | 1 / 2 | Slide up / down, in 1/16 semitones a tick |
+| `03 xx` | 3 | Tone portamento |
+| `04 xy` | 4 | Vibrato: speed x, depth y |
+| `05 xy` / `06 xy` | 5 / 6 | Portamento / vibrato, with a volume slide |
+| `07 xy` | 7 | Tremolo |
+| `09 xx` | 9 | Sample offset. Past the end of the wave: silent |
+| `0A xy` | A | Volume slide |
+| `0C xx` | C | Volume, 00-40 |
+| `0E 1x` / `0E 2x` | E1 / E2 | Fine slide up / down |
+| `0E 3x` | E3 | Glissando: portamento moves in semitones |
+| `0E 4x` / `0E 7x` | E4 / E7 | Vibrato / tremolo wave |
+| `0E 5x` | E5 | Finetune for the note on this row |
+| `0E 9x` | E9 | Retrigger every x ticks |
+| `0E Ax` / `0E Bx` | EA / EB | Fine volume up / down |
+| `0E Cx` / `0E Dx` | EC / ED | Cut / delay |
+| `0F xx` | F | Speed, 01-1F |
+| `14 xx` | K | Key off at tick x |
+| `15 xx` | L | Envelope position |
+| `1B xy` | R | Retrigger every y ticks, with volume change x |
+| `1D xy` | T | Tremor: x + 1 ticks on, y + 1 off |
+| `21 1x` / `21 2x` | X1 / X2 | Extra fine slide, in 1/64 semitones |
+
+The **Volume** column takes the module's volume column as it is:
+
+| Volume | Effect |
+|---|---|
+| `00`-`40` | Volume |
+| `6x` / `7x` | Volume slide down / up |
+| `8x` / `9x` | Fine volume down / up |
+| `Ax` / `Bx` | Vibrato speed / vibrato with depth x |
+| `Fx` | Tone portamento, 16 times faster than command 3 |
+
+A command byte plus volume byte is all an `.xm` row holds, so the second command
+column is spare.
+
+**Instruments.** With Mode on FastTracker 2, right-click the machine and choose
+**Load instrument envelopes from an .xm file...**. It reads each instrument's volume
+envelope, fade-out and auto-vibrato, and gives them to the wave with the same number
+(instrument 5 to wave 5). It doesn't load the samples. ReBuzz saves the settings with
+the song. Without an envelope, a note-off cuts the note, as in FastTracker.
+
+**FT Options** should match the module: Linear or Amiga periods.
+
+**Where players differ.** The rules here follow the published C port of FastTracker
+2.09's own player, so a few details differ from OpenMPT:
+
+- Vibrato holds its last pitch on the first tick of the next row.
+- The volume that tremolo or tremor leaves behind stays until something sets the
+  volume. The pitch left by volume column vibrato or by glissando stays the same way.
+- Vibrato and tremolo restart with a wave number, not with a note alone.
+- `R` starts counting again at a new wave number, and `R6` leaves 11/16 of the volume.
+- Finetunes are played in 1/16 semitones.
+
+One thing is not as in FastTracker: a portamento on a track that hasn't played yet
+starts the note.
+
+Not supported: pan and its envelope, more than one sample per instrument (give each
+its own wave), G and H (global volume), and B, D, E6, EE and tempo (song-wide).
 
 ## Outputs, mutes and import
 
@@ -566,7 +656,7 @@ parameters, which only the Custom model uses (DAC Level and Dry/Wet apply to
 every model). Next come the model parameters: **Model**, **Rate**,
 **Tone**, **Reso**, **Grit**, **Age**, **Variant** and **Stereo** (see
 *Character controls*). Last come **Mode**, **Speed**, **MED Options**,
-**Retrigger** and **IT Options** (see *The tracker modes*); all but Mode do nothing
+**Retrigger**, **IT Options** and **FT Options** (see *The tracker modes*); all but Mode do nothing
 in Matilde mode.
 
 **Songs saved with Pedal Tracker DAC v1.0** have no Model setting, so they open with the default
@@ -666,8 +756,10 @@ referenced from the install folder).
 |---|---|
 | `PedalTracker.cs` | machine: parameters, setters, `Work()`, clean / emulated switching, menu |
 | `Voice.cs` | per-track voice state and the clean renderer |
-| `TrackerModes.cs` | the ProTracker, OctaMED and Scream Tracker 3 modes: ticks, periods and commands |
+| `TrackerModes.cs` | the ProTracker, FastTracker 1, OctaMED and Scream Tracker 3 modes: ticks, periods and commands |
 | `ImpulseMode.cs` | Impulse Tracker mode: its commands and filter |
+| `FastMode.cs` | FastTracker 2 mode: its commands, periods and envelopes |
+| `Instruments.cs` | instrument settings: the `.xm` reader, and saving with the song |
 | `Interpolation.cs` | six interpolation kernels, including the sinc tables |
 | `Wavetable.cs` | wave snapshots, multi-layer aware |
 | `MatildeImport.cs` | pattern import |
@@ -713,7 +805,9 @@ The figures behind the models come from:
   and emulator sources (scan rate 1 MHz / (oscillators + 2), whole-sample
   stepping);
 - the Akai S01 manual and reviews (Music Technology, Recording Musician, 1992);
-- Boss SP-202 specifications and the Sound On Sound review (1998).
+- Boss SP-202 specifications and the Sound On Sound review (1998);
+- the FastTracker 2 mode follows the rules in Olav Sørensen's `ft2play` and FT2 clone
+  (BSD 3-Clause), read as documentation. No code was copied.
 
 ## Trademarks
 
