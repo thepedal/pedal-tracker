@@ -710,6 +710,7 @@ namespace WDE.PedalTracker
 
             for (int at = 0; at < n;)
             {
+                if (_trying && _rowPos >= _rowLen) ModeRow(true);       // a try note: the song stands still (InstrumentEdit.cs)
                 while (_tick + 1 < _speedNow && _rowPos >= TickStart(_tick + 1))
                 {
                     _tick++;
@@ -718,6 +719,7 @@ namespace WDE.PedalTracker
                 }
                 int len = n - at;
                 if (_tick + 1 < _speedNow) len = Math.Min(len, TickStart(_tick + 1) - _rowPos);
+                else if (_trying) len = Math.Min(len, _rowLen - _rowPos);
 
                 for (int t = 0; t < MAX_VOICES; t++)
                 {

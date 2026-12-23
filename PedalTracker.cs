@@ -61,7 +61,7 @@ namespace WDE.PedalTracker
         OutputCount = MAX_VOICES + 1)]      // master + one per track
     public partial class PedalTrackerMachine : IBuzzMachine, INotifyPropertyChanged, IDisposable
     {
-        internal const string Version = "2.8.0";
+        internal const string Version = "2.9.0";
 
         // ── Constants ────────────────────────────────────────────────────────
         public const int MAX_VOICES = 16;        // matches Matilde's track limit
@@ -1315,6 +1315,7 @@ namespace WDE.PedalTracker
                 try { play = Buzz?.Playing ?? false; } catch { }
                 _ftPlaying = play;
                 if (play && !_wasPlaying) { newRow = true; _speedDirty = true; }
+                if (_trying || _tryAsk != 0) { newRow |= TryRow(play, n); _ftPlaying = play || _trying; }
                 ModeRow(newRow);
             }
 
@@ -2560,7 +2561,7 @@ namespace WDE.PedalTracker
                 if (_mode == MODE_FT2)
                 {
                     items.Add(new MenuEntry(220, "Load instrument envelopes from an .xm file...", LoadXmInstruments));
-                    if (_ftCount > 0) items.Add(new MenuEntry(221, $"Clear instrument envelopes ({_ftCount})", () => SetInstruments(null)));
+                    if (_ftCount > 0) items.Add(new MenuEntry(221, $"Clear instrument envelopes ({_ftCount})", () => { KeepForUndo(); SetInstruments(null); }));
                 }
                 items.Add(new MenuEntry(202, "Sampler Emulation (" + CurrentModel.Name + ")",
                     () => WritebackParameter("Emulation", _emulation ? 0 : 1))

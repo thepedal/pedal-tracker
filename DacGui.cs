@@ -15,7 +15,8 @@
 //
 // Every control writes through IParameter.SetValue, so changes are saved
 // with the song, can be recorded as automation, and show up in the normal
-// parameter window too.  The refresh timer follows window visibility,
+// parameter window too.  The instrument page (InstrumentPage.cs) is a second
+// face for the same panel; what it edits is no parameter.  The refresh timer follows window visibility,
 // because closing the window only hides it (Core notes 44).
 
 using System;
@@ -149,6 +150,7 @@ namespace WDE.PedalTracker
             SnapsToDevicePixels = true;
             UseLayoutRounding   = true;
             Focusable           = true;
+            FocusVisualStyle    = null;         // no dotted frame after a key press
             BuildLayout();
 
             Loaded            += (s, e) => UpdateTimer();
@@ -173,7 +175,7 @@ namespace WDE.PedalTracker
             else StopTimer();
         }
 
-        void StopTimer() { _timer?.Stop(); }
+        void StopTimer() { _timer?.Stop(); EndTry(); }
 
         void OnTick()
         {
@@ -183,6 +185,7 @@ namespace WDE.PedalTracker
             float ml = m.MeterL, mr = m.MeterR;
             bool meterMoved = Math.Abs(ml - _meterL) > 0.002f || Math.Abs(mr - _meterR) > 0.002f;
             _meterL = ml; _meterR = mr;
+            if (_insPage) { meterMoved = false; PageTick(m); }
             if (stamp != _lastStamp || meterMoved)
             {
                 if (stamp != _lastStamp) { _preview = null; _face = null; }
@@ -467,6 +470,8 @@ namespace WDE.PedalTracker
             Focus();
 
             if (_emuButton.Contains(pt)) { SetParam("Emulation", m.EmulationParam ? 0 : 1); e.Handled = true; return; }
+            if (_insButton.Contains(pt)) { OpenPage(!_insPage); e.Handled = true; return; }
+            if (_insPage && pt.Y >= TOP) { PageDown(pt, e.ClickCount); e.Handled = true; return; }
             int row = RailHit(pt);
             if (row >= 0)
             {
@@ -511,6 +516,7 @@ namespace WDE.PedalTracker
         {
             base.OnMouseMove(e);
             var m = M;
+            if (_pageDrag != null && m != null && e.LeftButton == MouseButtonState.Pressed) { _pageDrag(e.GetPosition(this)); return; }
             if (_drag == null || m == null || e.LeftButton != MouseButtonState.Pressed) return;
             var pt = e.GetPosition(this);
             double range = (Keyboard.Modifiers & ModifierKeys.Shift) != 0 ? 1600.0 : 200.0;
@@ -521,13 +527,14 @@ namespace WDE.PedalTracker
         protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
         {
             base.OnMouseLeftButtonUp(e);
+            if (_pageDrag != null) { EndPageDrag(); ReleaseMouseCapture(); e.Handled = true; }
             if (_drag != null) { _drag = null; ReleaseMouseCapture(); e.Handled = true; }
         }
 
         protected override void OnLostMouseCapture(MouseEventArgs e)
         {
             base.OnLostMouseCapture(e);
-            _drag = null;
+            _drag = null; EndPageDrag();
         }
 
         protected override void OnMouseWheel(MouseWheelEventArgs e)
@@ -536,6 +543,7 @@ namespace WDE.PedalTracker
             var m = M; if (m == null) return;
             var pt = e.GetPosition(this);
             int dirn = e.Delta > 0 ? 1 : -1;
+            if (_insPage) { if (_pageDrag == null) PageWheel(pt, dirn); e.Handled = true; return; }
             if (pt.X < RAIL_W && pt.Y > TOP) { SelectModel(m.ModelParam - dirn); e.Handled = true; return; }
             if (HitTest(pt, m) is Knob k)
             {
@@ -564,6 +572,7 @@ namespace WDE.PedalTracker
             base.OnMouseRightButtonUp(e);
             var m = M; if (m == null) return;
             var pt = e.GetPosition(this);
+            if (_insPage && pt.Y >= TOP) { if (_pageDrag == null) PageRight(pt); e.Handled = true; return; }
             switch (HitTest(pt, m))
             {
                 case Selector s:
@@ -614,7 +623,7 @@ namespace WDE.PedalTracker
         {
             Arrange(m);
             foreach (var c in _controls)
-                if (c.Shown && c.Bounds.Contains(pt)) return c;
+                if (c.Shown && (!_insPage || c.Group == Group.Always) && c.Bounds.Contains(pt)) return c;
             return null;
         }
     }

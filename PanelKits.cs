@@ -75,13 +75,14 @@ namespace WDE.PedalTracker
                 _face = g;
             }
             dc.DrawDrawing(_face);
-            Levels(dc);
+            if (_insPage) PageHeads(dc, m); else Levels(dc);
         }
 
         void PaintAll(DrawingContext dc, PedalTrackerMachine m)
         {
             // Anything a kit draws past the edge stays out of the window.
             dc.PushClip(new RectangleGeometry(new Rect(0, 0, W, H)));
+            if (_insPage) { PaintPage(dc, m); PaintTitle(dc, m); dc.Pop(); return; }
             Box(dc, _th.Face, new Rect(FX, TOP, FW, H - TOP));
             switch (_th.Kit)
             {
@@ -119,6 +120,8 @@ namespace WDE.PedalTracker
                 Fit(dc, OptionsOf(s, m)[Math.Clamp(s.Get(m), 0, s.Options.Length - 1)], BoldFace, 12, usable ? PAPER : 0x77736A, r.Left + 9, r.Top + 4, r.Width - 28);
                 Down(dc, r.Right - 13, r.Top + 11, usable ? GREY : FAINT);
             }
+            Box(dc, _insPage ? PAPER : 0x2A2926, _insButton, _insPage ? PAPER : GREY);
+            Centre(dc, "INSTRUMENTS", BoldFace, 11, _insPage ? INK : PAPER, _insButton);
             bool on = m.EmulationParam;
             Box(dc, on ? hot : 0x2A2926, _emuButton, on ? hot : GREY);
             Centre(dc, on ? "EMULATION ON" : "EMULATION OFF", BoldFace, 11, on ? On(hot) : PAPER, _emuButton);

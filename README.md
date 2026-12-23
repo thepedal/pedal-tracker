@@ -17,11 +17,20 @@ Its **Mode** sets how patterns are read: Matilde (the default), ProTracker,
 OctaMED, Scream Tracker 3, Impulse Tracker, FastTracker 1 or FastTracker 2. The
 two choices are independent.
 
-> **Status: v2.8.0.** The OctaMED changes have been tested offline only, against a port of OctaMED's
-> published player routine. Panning, the tempo fix of 2.4.1, ringing notes, and converted FastTracker 2 and
-> Impulse Tracker songs with instruments have been checked in ReBuzz: the recordings match the offline tests.
+> **Status: v2.9.0.** The instrument page opens and draws in ReBuzz; its editing has been tested offline only.
+> Panning, the tempo fix of 2.4.1, ringing notes, and converted FastTracker 2, Impulse Tracker and OctaMED
+> songs with instruments have been checked in ReBuzz: the recordings match the offline tests.
 
 ---
+
+## What's new in 2.9.0
+
+- **An instrument page on the panel.** Until now only converted songs could have envelopes, ringing notes,
+  holds and synth sounds. Now you can make and change them for any wave: double-click the machine and
+  press **INSTRUMENTS**. See *The instrument page*.
+- **Try notes** on the page's keyboard while the song is stopped, with envelopes and lists running.
+- **Ready-made starting points**, and a set of waveforms for synth sounds that the page puts into an empty wave.
+- Patterns and parameters are unchanged, and every mode sounds exactly as in 2.8.0.
 
 ## What's new in 2.8.0
 
@@ -358,8 +367,8 @@ it (as ProTracker does).
 
 #### OctaMED sounds
 
-These settings belong to a wave and are saved with the song. Pedal ReTracker puts them there; there is
-no page for them yet. They only work in OctaMED mode.
+These settings belong to a wave and are saved with the song. Pedal ReTracker puts them there, or you do,
+on *The instrument page*. They only work in OctaMED mode.
 
 - **Hold and decay.** The note is let go after so many ticks, then fades by the decay on each tick, or
   stops at once if that is 0. The wave number without a note adds a row, and `08` replaces both for one note.
@@ -425,9 +434,8 @@ Not supported: B, C, T, V, W (song-wide), S9 (surround), S6, SB, SE and SF.
 
 #### Impulse Tracker instruments
 
-These settings belong to a wave and are saved with the song. Pedal ReTracker puts them
-there; there is no page for them yet. A wave without them plays as it always did, and a
-note-off stops it.
+These settings belong to a wave and are saved with the song. Pedal ReTracker puts them there, or
+you do, on *The instrument page*. A wave without them plays as it always did, and a note-off stops it.
 
 - A **note-off** lets go of the envelopes' sustain and of the sample's sustain loop. The note
   fades if it has no volume envelope, if that envelope loops, or once the envelope has ended.
@@ -505,7 +513,8 @@ column is spare.
 **Load instrument envelopes from an .xm file...**. It reads each instrument's volume
 and pan envelopes, pan, fade-out and auto-vibrato, and gives them to the wave with the same number
 (instrument 5 to wave 5). It doesn't load the samples. ReBuzz saves the settings with
-the song. Without an envelope, a note-off cuts the note, as in FastTracker.
+the song. Without an envelope, a note-off cuts the note, as in FastTracker. *The instrument page* can
+change them, or make new ones.
 
 **FT Options** should match the module: Linear or Amiga periods.
 
@@ -524,6 +533,37 @@ starts the note.
 
 Not supported: more than one sample per instrument (give each
 its own wave), G and H (global volume), and B, D, E6, EE and tempo (song-wide).
+
+## The instrument page
+
+Double-click the machine and press **INSTRUMENTS** in the title row. The list on the left shows the song's
+waves; `XM`, `IT` or `MED` beside one says which kind of settings it has. The settings belong to a wave
+in this machine and are saved with the song. In a pattern, the wave number brings them along.
+
+Instruments work in Impulse Tracker, FastTracker 2 and OctaMED modes. In the others the page offers to
+change the mode. That also changes how the patterns' commands and volumes are read, so it is best done first.
+
+| | |
+|---|---|
+| **START WITH...** | a pluck, pad, organ, strings and others, to change from there |
+| **COPY / PASTE** | to another wave, also in another Pedal Tracker (`Ctrl+C`, `Ctrl+V`) |
+| **UNDO / REDO** | the last 200 changes (`Ctrl+Z`, `Ctrl+Y`) |
+| **Envelopes** | Drag the points. A double-click adds one, a right-click takes it away, the arrow keys move the chosen one. The wheel makes the whole envelope longer or shorter. Drag the flags above it (sustain) and below it (loop) to other points. |
+| **Bars** | Drag sideways, with `Shift` for small steps, or use the wheel. A double-click brings back the usual value. |
+| **TRY IT** | Click the keys, or play `Z S X D C ...` and `Q 2 W 3 E ...`. The wheel over the keys changes the octave. |
+
+- Changes are heard from the next note; one that already sounds keeps its settings.
+- Try notes play on track 1, with its mute and pan, while the song is stopped.
+- Pan settings need the **Pan Commands** parameter, and the page has a button for it.
+- Settings made for one mode do nothing in another. The page can change them to the current mode's kind.
+
+**Synth sounds** (OctaMED mode). **NEW SYNTH WAVEFORMS** fills the first empty wave with twelve short waveforms:
+`00` to `05` from a sine to a bright saw, `06` a square, `07` and `08` pulses, `09` a triangle, `0A` an organ and `0B` a swell to
+use as an envelope. Any wave of your own can be cut into waveforms of one length instead.
+
+In the two lists, type hex digits on a line to change it: `F1` and the like turn it into a command, and the digits after
+that are its argument. `Insert`, `Delete` and `Enter` add a line, remove it, and list the commands. Jumps to later lines
+move along, but not the `0E` commands in your patterns. `Esc` gives the computer's keyboard back to the notes.
 
 ## Panning
 
@@ -769,7 +809,7 @@ parameter window too.
   on. Click *Clean* to turn it off. With the emulation off, a small mark shows the
   machine that comes back with the **EMULATION** button. The wheel steps
   through the list.
-- **Title row.** The tracker **MODE**, **RETRIG**, and the EMULATION button.
+- **Title row.** **INSTRUMENTS** (see *The instrument page*), the tracker **MODE**, **RETRIG**, and the EMULATION button.
 - **The face.** Its look follows the machine, but the controls are always the same
   seven, plus Variant and Stereo. Custom has all eighteen converter settings, in
   signal order. A setting the machine doesn't have says *none*.
@@ -897,8 +937,10 @@ referenced from the install folder).
 | `ItInstruments.cs` | Impulse Tracker instruments: envelopes, fade-out, auto-vibrato |
 | `Ringing.cs` | notes that ring on under the next one |
 | `FastMode.cs` | FastTracker 2 mode: its commands, periods and envelopes |
+| `OctaMed.cs` | OctaMED sounds: synth and hybrid instruments, hold and decay |
 | `Panning.cs` | track pan: the laws, the pan commands and the ramp |
-| `Instruments.cs` | instrument settings of both kinds: the `.xm` reader, and saving with the song |
+| `Instruments.cs` | instrument settings of all kinds: the `.xm` reader, and saving with the song |
+| `InstrumentEdit.cs` | editing them: undo, try notes, starting points, synth lists |
 | `Interpolation.cs` | six interpolation kernels, including the sinc tables |
 | `Wavetable.cs` | wave snapshots, multi-layer aware |
 | `MatildeImport.cs` | pattern import |
@@ -907,6 +949,7 @@ referenced from the install folder).
 | `Models.cs` | the 24 machine models and the character controls |
 | `DacGui.cs` | the panel: controls, mouse and test tone |
 | `PanelKits.cs` | the panel: layout and drawing of the seven kinds of face |
+| `InstrumentPage.cs` | the panel: the instrument page |
 | `Themes.cs` | the panel: colours for each machine |
 | `gen_presets.py` | preset generator and declaration check |
 | `tools/convert_dac_song.py` | moves Pedal Tracker DAC songs over |

@@ -183,6 +183,7 @@ namespace WDE.PedalTracker
         }
 
         partial void EnsureRinging();           // Ringing.cs; the tests build without it
+        partial void KeepForUndo();             // InstrumentEdit.cs, the same
 
         void SetInstruments(List<XmInstrument> list)
         {
@@ -211,6 +212,7 @@ namespace WDE.PedalTracker
                 };
                 if (d.ShowDialog() != true) return;
                 var list = XmFile.ReadInstruments(File.ReadAllBytes(d.FileName));
+                KeepForUndo();
                 SetInstruments(list);
                 System.Windows.MessageBox.Show(
                     $"{list.Count} instruments read, {list.Count(i => i.HasEnvelope || i.VibDepth > 0)} of them with a volume envelope or auto-vibrato.\n\n" +
