@@ -61,7 +61,7 @@ namespace WDE.PedalTracker
         OutputCount = MAX_VOICES + 1)]      // master + one per track
     public partial class PedalTrackerMachine : IBuzzMachine, INotifyPropertyChanged, IDisposable
     {
-        internal const string Version = "2.6.0";
+        internal const string Version = "2.7.0";
 
         // ── Constants ────────────────────────────────────────────────────────
         public const int MAX_VOICES = 16;        // matches Matilde's track limit
@@ -624,6 +624,7 @@ namespace WDE.PedalTracker
                 if (_model == value) return;
                 _model = value;
                 foreach (var v in _voices) v.Dac.NeedsReset = true;
+                if (_ringing != null) foreach (var r in _ringing) r.V.Dac.NeedsReset = true;
                 AdcChanged();
             }
         }
@@ -1508,8 +1509,9 @@ namespace WDE.PedalTracker
         readonly float[] _xfL = new float[SCRATCH_LEN];
         readonly float[] _xfR = new float[SCRATCH_LEN];
 
-        void RenderVoice(int t, Voice v, float[] L, float[] R, int n, Interp interp, bool emulate, in DacBlock dac, int at = 0)
+        void RenderVoice(int t, Voice v, float[] L, float[] R, int n, Interp interp, bool emulate, in DacBlock dac, int at = 0, Voice shadow = null)
         {
+            var s = shadow ?? _shadow[t];
             // The DAC path met a layer with no image, at a retrigger (gain is
             // zero there): carry on clean, no crossfade needed.
             if (v.OnDac && v.DacFallback) { v.OnDac = false; v.DacFallback = false; }
@@ -1517,7 +1519,7 @@ namespace WDE.PedalTracker
             bool want = emulate && v.Snap != null && v.Snap.Device != null;
             if (want != v.OnDac && v.XfLeft <= 0)
             {
-                _shadow[t].TakeOverFrom(v);
+                s.TakeOverFrom(v);
                 v.OnDac  = want;
                 v.XfLen  = v.XfLeft = System.Math.Max(64, (int)(XFADE_SECONDS * _engineRate));
             }
@@ -1528,7 +1530,6 @@ namespace WDE.PedalTracker
             float[] sL = _xfL, sR = _xfR;
             if (at + n > SCRATCH_LEN) { sL = new float[at + n]; sR = new float[at + n]; }     // never in practice
             else { Array.Clear(sL, at, n); Array.Clear(sR, at, n); }
-            var s = _shadow[t];
             if (s.Active) RenderPath(t, s, sL, sR, n, interp, in dac, at);
 
             float inv = 1f / v.XfLen;
@@ -1922,6 +1923,7 @@ namespace WDE.PedalTracker
                 v.PortaActive       = false;
                 v.VibratoActive     = false;
             }
+            StopRinging(false);
         }
 
         static int MidiFromBuzzNote(byte b)
@@ -2577,7 +2579,7 @@ namespace WDE.PedalTracker
                 items.Add(new MenuEntry(2, "Test trigger voice 0",   TestTrigger));
                 items.Add(new MenuEntry(3, "Force snapshot wave 1",  () => ForceSnapshot(1)));
                 items.Add(new MenuEntry(4, "Reset all voices",
-                    () => { foreach (var v in _voices) v.Reset(); }));
+                    () => { foreach (var v in _voices) v.Reset(); StopRinging(true); }));
                 items.Add(new MenuEntry(5, "Reload wavetable cache",
                     () => { ClearWaveCache();
                             Buzz?.DCWriteLine("[PedalTracker] wave cache cleared"); }));

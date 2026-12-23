@@ -219,7 +219,7 @@ namespace WDE.PedalTracker
                 v.BaseIncrement = inc;
                 if (v.HasPendingTrigger) v.PendingInc = inc; else v.Increment = inc;
             }
-            k.VolTo = (float)vol * k.Gain;
+            k.VolTo = (float)vol * k.Gain; k.VolLeft = 0;
             if (v.HasPendingTrigger) { v.PendingVol = k.VolTo; k.VolStep = 0; }
             else if (RetriggerParam != 0 || v.CurrentGain < 1e-3f) { v.Volume = k.VolTo; k.VolStep = 0; }
             else k.VolStep = Math.Abs(k.VolTo - v.Volume) * FT_CHUNK / Math.Max(FT_CHUNK, (float)_engineRate / 200f);
@@ -484,17 +484,18 @@ namespace WDE.PedalTracker
         // ── Rendering, with the volume ramp ──────────────────────────────────
         const int FT_CHUNK = 16;
 
-        void FtRender(int t, Voice v, float[] L, float[] R, int n, Interp interp, bool emulate, in DacBlock dac, int at)
+        void FtRender(int t, Voice v, float[] L, float[] R, int n, Interp interp, bool emulate, in DacBlock dac, int at, Voice shadow = null)
         {
             var k = v.Trk;
-            while (n > 0 && k.VolStep > 0 && !v.HasPendingTrigger && v.Volume != k.VolTo)
+            while (n > 0 && k.VolStep > 0 && !v.HasPendingTrigger && (k.VolLeft > 0 || v.Volume != k.VolTo))
             {
-                v.Volume = v.Volume < k.VolTo ? Math.Min(k.VolTo, v.Volume + k.VolStep) : Math.Max(k.VolTo, v.Volume - k.VolStep);
-                int m = Math.Min(n, FT_CHUNK);
-                RenderVoice(t, v, L, R, m, interp, emulate, in dac, at);
-                at += m; n -= m;
+                // A step can run on into the next block, so the ramp doesn't depend on where blocks end.
+                if (k.VolLeft <= 0) { k.VolLeft = FT_CHUNK; v.Volume = v.Volume < k.VolTo ? Math.Min(k.VolTo, v.Volume + k.VolStep) : Math.Max(k.VolTo, v.Volume - k.VolStep); }
+                int m = Math.Min(n, k.VolLeft);
+                RenderVoice(t, v, L, R, m, interp, emulate, in dac, at, shadow);
+                at += m; n -= m; k.VolLeft -= m;
             }
-            if (n > 0) RenderVoice(t, v, L, R, n, interp, emulate, in dac, at);
+            if (n > 0) RenderVoice(t, v, L, R, n, interp, emulate, in dac, at, shadow);
         }
 
         // ── Status bar ───────────────────────────────────────────────────────

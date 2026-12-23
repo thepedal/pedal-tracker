@@ -557,10 +557,14 @@ namespace WDE.PedalTracker
         public int    EnvTick, EnvPos, EnvAmp, EnvStep;
         public int    AvPos, AvAmp, AvSweep; // auto-vibrato
         public float  VolTo, VolStep;        // volume ramp
+        public int    VolLeft;               // samples left of its current step
         public int    InitHold, InitDecay, HoldLeft, Decay, Fade;
         // Impulse Tracker instruments (ItInstruments.cs); EnvPos, PanPos, FadeVol, KeyOff and Av* are shared
         public bool   HardCut, Fading, OffNow, SusArm, EnvHold, PanHold, PitHold;
         public int    PitPos;
+        public int    NewNote;               // what the next note does to this one
+        public int    SndMidi, SndWave;      // the note that is playing
+        public bool   RungOn;                // the last note has just left the track
         public double FltEnv;                // the filter envelope, 0..64; 64 = none
         // Pan (Panning.cs): 0..256, 128 = centre
         public int    Pan, OutPan;           // as set, and as heard (panbrello, envelope)
@@ -572,6 +576,20 @@ namespace WDE.PedalTracker
         public int    PanTick, PanPos, PanAmp, PanStep;
 
         public TrackState() => Reset();
+
+        /// <summary>What a note needs to ring on by itself (Ringing.cs).</summary>
+        public void RingFrom(TrackState k)
+        {
+            Reset();
+            Vol = k.Vol; ChanVol = k.ChanVol; Gain = k.Gain; Per = k.Per; NotePer = k.NotePer; Fold = k.Fold; NoteMidi = k.NoteMidi;
+            Ins = k.Ins; KeyOff = k.KeyOff; OffNow = k.OffNow; Fading = k.Fading; SusArm = k.SusArm; FadeVol = k.FadeVol;
+            EnvPos = k.EnvPos; PanPos = k.PanPos; PitPos = k.PitPos; EnvHold = k.EnvHold; PanHold = k.PanHold; PitHold = k.PitHold;
+            AvPos = k.AvPos; AvAmp = k.AvAmp; VolTo = k.VolTo; VolStep = k.VolStep; VolLeft = k.VolLeft;
+            Cutoff = k.Cutoff; Resonance = k.Resonance; FltEnv = k.FltEnv; FltDirty = true;
+            FltL1 = k.FltL1; FltL2 = k.FltL2; FltR1 = k.FltR1; FltR2 = k.FltR2;
+            Pan = k.Pan; OutPan = k.OutPan; PanL = k.PanL; PanR = k.PanR; PanFresh = k.PanFresh;
+            NewNote = k.NewNote; SndMidi = k.SndMidi; SndWave = k.SndWave;
+        }
 
         public void Reset()
         {
@@ -585,7 +603,8 @@ namespace WDE.PedalTracker
             System.Array.Clear(ItMem); ChanVol = 64; Gliss = RowNote = false;
             Cutoff = 127; Resonance = 0; FltDirty = false; FltL1 = FltL2 = FltR1 = FltR2 = 0;
             System.Array.Clear(FtMem); FtNote = 0; FtVc = -1; FtIns = KeyOff = FtArp = FtVib = false; NoteSemi = OutPer = 0; OutVol = 64; FtSnap = null; FtFine = 999; FtVk = PortaDir = 0; DefVol = 64; Ins = null;
-            FadeVol = 32768; FadeSpeed = 0; EnvTick = 0xFFFF; EnvPos = EnvAmp = EnvStep = 0; AvPos = AvAmp = AvSweep = 0; VolTo = 1f; VolStep = 0;
+            FadeVol = 32768; FadeSpeed = 0; EnvTick = 0xFFFF; EnvPos = EnvAmp = EnvStep = 0; AvPos = AvAmp = AvSweep = 0; VolTo = 1f; VolStep = 0; VolLeft = 0;
+            NewNote = 0; SndMidi = SndWave = 0; RungOn = false;
             InitHold = InitDecay = Decay = Fade = 0; HoldLeft = -1;
             Pan = OutPan = 128; RowPan = DefPan = -1; PanL = PanR = 1f; PanFresh = false;
             BrelloPos = BrelloSpeed = BrelloDepth = BrelloWave = Brello = 0; PanTick = 0xFFFF; PanPos = PanAmp = PanStep = 0;

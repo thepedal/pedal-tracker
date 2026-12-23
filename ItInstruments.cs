@@ -15,7 +15,7 @@
 //     they go on where they were, unless the last note was let go.
 //   - Command 1B stands for the notes ReBuzz doesn't have: 00 cut, 01 fade.
 //
-// New note actions are not here: a track plays one note at a time.
+// Notes that ring on under the next one are in Ringing.cs.
 
 using System;
 
@@ -35,8 +35,9 @@ namespace WDE.PedalTracker
         {
             var k = v.Trk; var i = ItInstrumentOf(v.ActiveWaveSlot); var was = k.Ins;
             k.Ins = i;
-            if (i == null) return;
-            bool same = was != null && was.Group == i.Group && v.Active && !k.KeyOff;
+            if (i == null) { k.NewNote = NNA_CUT; return; }
+            bool same = was != null && was.Group == i.Group && (v.Active || k.RungOn) && !k.KeyOff;
+            k.RungOn = false;
             if (!(keepEnv || same && i.VolCarry != 0)) k.EnvPos = -1;
             if (!(keepEnv || same && i.PanCarry != 0)) k.PanPos = -1;
             if (!(keepEnv || same && i.PitchCarry != 0)) k.PitPos = -1;
@@ -45,6 +46,7 @@ namespace WDE.PedalTracker
             if (i.Cutoff >= 0) { k.Cutoff = i.Cutoff; k.FltDirty = true; }
             if (i.Resonance >= 0) { k.Resonance = i.Resonance; k.FltDirty = true; }
             if (keepSample) return;
+            k.NewNote = i.NewNote;
             k.AvPos = 0; k.AvAmp = 0;
             k.SusArm = i.WaveSusEnd > i.WaveSusStart;
         }
@@ -69,12 +71,13 @@ namespace WDE.PedalTracker
             // Let go on the very tick the sustain loop ends, it goes round once more.
             if (sus >= 0 && (!off || offNow)) { if (pos > e[susEnd * 2]) pos = e[sus * 2]; }
             else if (le >= 0) { if (pos > e[le * 2]) pos = e[ls * 2]; }
-            end = pos >= e[last * 2] && !(sus >= 0 && !off) && le < 0;
-            if (pos >= e[last * 2]) { pos = Math.Min(pos, e[last * 2] + 1); return e[last * 2 + 1]; }
+            end = pos > e[last * 2] && !(sus >= 0 && !off) && le < 0;
+            if (pos > e[last * 2]) { pos = e[last * 2] + 1; return e[last * 2 + 1]; }
+            // Of two points on one tick the first counts there, the second from then on.
             int p = 0;
-            while (p < last && e[p * 2 + 2] <= pos) p++;
-            int dx = e[p * 2 + 2] - e[p * 2];
-            return dx <= 0 ? e[p * 2 + 1] : e[p * 2 + 1] + (double)(e[p * 2 + 3] - e[p * 2 + 1]) * (pos - e[p * 2]) / dx;
+            while (e[p * 2] < pos) p++;
+            if (e[p * 2] == pos || p == 0) return e[p * 2 + 1];
+            return e[p * 2 - 1] + (double)(e[p * 2 + 1] - e[p * 2 - 1]) * (pos - e[p * 2 - 2]) / (e[p * 2] - e[p * 2 - 2]);
         }
 
         // Runs once a tick.  Returns the factor for the volume; bend is in semitones.
@@ -120,10 +123,12 @@ namespace WDE.PedalTracker
             return vol;
         }
 
-        void ItSwitch(TrackState k, int y)          // S7x
+        void ItSwitch(Voice v, TrackState k, int y)          // S7x
         {
             switch (y)
             {
+                case 0x0: case 0x1: case 0x2: RingActionAll(v, y); break;
+                case 0x3: case 0x4: case 0x5: case 0x6: k.NewNote = y - 3; break;
                 case 0x7: k.EnvHold = true; break;  case 0x8: k.EnvHold = false; break;
                 case 0x9: k.PanHold = true; break;  case 0xA: k.PanHold = false; break;
                 case 0xB: k.PitHold = true; break;  case 0xC: k.PitHold = false; break;

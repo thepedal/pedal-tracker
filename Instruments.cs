@@ -62,6 +62,12 @@ namespace WDE.PedalTracker
         public int   WaveSusStart { get; set; }
         public int   WaveSusEnd { get; set; }
         public int   WaveSusPing { get; set; }
+        /// <summary>What a new note does to this one: 0 cut, 1 ring on, 2 let go, 3 fade (v2.7, Ringing.cs).</summary>
+        public int   NewNote { get; set; }
+        /// <summary>Ringing notes that a new one acts on: 0 none, those with the same 1 note, 2 sample, 3 instrument.</summary>
+        public int   DupCheck { get; set; }
+        /// <summary>What it does to them: 0 cut, 1 let go, 2 fade.</summary>
+        public int   DupAction { get; set; }
 
         internal int  Points      => Envelope.Length / 2;
         internal int  X(int i)    => Envelope[i * 2];
@@ -95,6 +101,7 @@ namespace WDE.PedalTracker
                 VolCarry = VolCarry, PanCarry = PanCarry, PitchCarry = PitchCarry,
                 Cutoff = Math.Clamp(Cutoff, -1, 127), Resonance = Math.Clamp(Resonance, -1, 127),
                 WaveSusStart = Math.Max(0, WaveSusStart), WaveSusEnd = Math.Max(0, WaveSusEnd), WaveSusPing = WaveSusPing,
+                NewNote = Math.Clamp(NewNote, 0, 3), DupCheck = Math.Clamp(DupCheck, 0, 3), DupAction = Math.Clamp(DupAction, 0, 2),
             };
         }
 
@@ -132,6 +139,8 @@ namespace WDE.PedalTracker
             set => SetInstruments(value?.Instruments);
         }
 
+        partial void EnsureRinging();           // Ringing.cs; the tests build without it
+
         void SetInstruments(List<XmInstrument> list)
         {
             XmInstrument[] a = null;
@@ -144,6 +153,7 @@ namespace WDE.PedalTracker
                 a[i.Wave] = i.Clean();
             }
             _ftCount = n;
+            if (a != null && Array.Exists(a, i => i != null && i.It != 0)) EnsureRinging();
             _ftInst = a;
         }
 

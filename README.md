@@ -17,12 +17,24 @@ Its **Mode** sets how patterns are read: Matilde (the default), ProTracker,
 OctaMED, Scream Tracker 3, Impulse Tracker, FastTracker 1 or FastTracker 2. The
 two choices are independent.
 
-> **Status: v2.6.0.** The Impulse Tracker instruments have been tested offline only, against OpenMPT.
-> Outside Impulse Tracker mode the output is bit-identical to 2.5.0. Panning, the tempo fix of 2.4.1
-> and a converted FastTracker 2 test song have been checked in ReBuzz against the offline tests: the
-> recordings match to 1 step of 16-bit rounding.
+> **Status: v2.7.0.** Ringing notes have been tested offline only, against OpenMPT. Panning, the tempo
+> fix of 2.4.1, and converted FastTracker 2 and Impulse Tracker songs with instruments have been checked
+> in ReBuzz: the recordings match the offline tests to 1 step of 16-bit rounding, apart from the volume
+> ramps that 2.7.0 corrects.
 
 ---
+
+## What's new in 2.7.0
+
+- **Notes can ring on.** In Impulse Tracker mode an instrument's *new note action* now decides what the
+  next note on the track does to the one before it: cut it, let it ring, let it go, or fade it.
+  Duplicate checks and `S70` to `S76` work too. See *Notes that ring on*.
+- **Volume ramps no longer depend on the audio buffer.** In FastTracker 2 mode and with Impulse Tracker
+  instruments, a ramp could come out a few samples shorter, depending on where ReBuzz split its audio
+  blocks. The difference was too small to hear, but two renders of a song weren't quite the same.
+- **Impulse Tracker envelopes:** a note starts to fade one tick later after its envelope ends, and
+  of two points on the same tick the first counts on that tick. Both are as in Impulse Tracker.
+- Matilde, ProTracker, FastTracker 1, OctaMED and Scream Tracker 3 modes sound exactly as in 2.6.0.
 
 ## What's new in 2.6.0
 
@@ -365,7 +377,7 @@ As in Scream Tracker 3 mode, commands are letters by number. The differences:
 | `13 1x` | S1 | Glissando: portamento moves in semitones |
 | `13 Ax` | SA | Adds x * 65536 to sample offsets |
 | `13 Cx` / `13 Dx` | SC / SD | Cut / delay. `C0` and `D0` count as 1 tick |
-| `13 7x` | S7 | `7` / `8` pause / resume the volume envelope, `9` / `A` the pan, `B` / `C` the pitch or filter |
+| `13 7x` | S7 | `0` / `1` / `2` cut / let go / fade the track's ringing notes. `3` to `6`: the next note cuts this one / leaves it ringing / lets it go / fades it. `7` / `8` pause / resume the volume envelope, `9` / `A` the pan, `B` / `C` the pitch or filter |
 | `1A xx` | Z | Filter: `00`-`7F` cutoff, `80`-`8F` resonance. `7F` with no resonance is off |
 | `1B 00` / `1B 01` | | Note cut / note fade |
 
@@ -377,8 +389,7 @@ own with Compatible Gxx).
 **Volume column effects** go in the second command column. **IT Options** should match
 the module: linear or Amiga slides, Old Effects, and Compatible Gxx.
 
-Not supported: new note actions, and B, C, T, V, W (song-wide), S9 (surround),
-S6, S70 to S76, SB, SE and SF. A track plays one note at a time.
+Not supported: B, C, T, V, W (song-wide), S9 (surround), S6, SB, SE and SF.
 
 #### Impulse Tracker instruments
 
@@ -394,6 +405,20 @@ note-off stops it.
   Beside a portamento, Compatible Gxx decides instead.
 - The **filter envelope** scales the cutoff of `Zxx` or of the instrument.
 - Volumes move in small steps between ticks, as in FastTracker 2 mode.
+
+#### Notes that ring on
+
+An instrument's new note action says what happens to its note when the next one starts on the
+same track. Unless that is *cut*, the old note leaves the track and rings on: it keeps its
+envelopes, filter and pan, and the track's commands no longer reach it. It is still heard through
+its track's output and mute.
+
+- With a **duplicate check**, a new note first cuts, lets go or fades those ringing notes of its
+  track that have the same note, sample or instrument.
+- A portamento goes on with the note that is playing, so nothing rings on.
+- `S73` to `S76` change the action for the note that is playing, `S70` to `S72` act on all of the
+  track's ringing notes.
+- The machine holds up to 64 ringing notes. Past that, the oldest one makes room.
 
 ### FastTracker 1 commands
 
@@ -838,6 +863,7 @@ referenced from the install folder).
 | `TrackerModes.cs` | the ProTracker, FastTracker 1, OctaMED and Scream Tracker 3 modes: ticks, periods and commands |
 | `ImpulseMode.cs` | Impulse Tracker mode: its commands and filter |
 | `ItInstruments.cs` | Impulse Tracker instruments: envelopes, fade-out, auto-vibrato |
+| `Ringing.cs` | notes that ring on under the next one |
 | `FastMode.cs` | FastTracker 2 mode: its commands, periods and envelopes |
 | `Panning.cs` | track pan: the laws, the pan commands and the ramp |
 | `Instruments.cs` | instrument settings of both kinds: the `.xm` reader, and saving with the song |

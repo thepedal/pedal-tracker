@@ -18,8 +18,7 @@
 // k.Per is a period on Scream Tracker's clock, not rounded, so Period and
 // pitch can both be slid.
 //
-// Instruments are in ItInstruments.cs.  A track plays one note at a time, so
-// there are no new note actions.
+// Instruments are in ItInstruments.cs, notes that ring on in Ringing.cs.
 
 using System;
 
@@ -169,7 +168,7 @@ namespace WDE.PedalTracker
                     k.FltDirty = true;
                     break;
                 case S_:
-                    if (x == 0x7 && n == 0) ItSwitch(k, y);
+                    if (x == 0x7 && n == 0) ItSwitch(v, k, y);
                     if (x == 0xC && n == Math.Max(1, y)) { v.TargetGain = 0f; v.HasPendingTrigger = false; v.PendingSnap = null; }
                     break;
             }

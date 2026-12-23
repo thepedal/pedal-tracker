@@ -28,7 +28,7 @@
     <Company>thepedal</Company>
     <Product>Pedal Tracker</Product>
     <Copyright>Copyright (c) 2026 thepedal. GPL-3.0-or-later.</Copyright>
-    <Version>2.6.0</Version>
+    <Version>2.7.0</Version>
   </PropertyGroup>
 
   <!-- The headless test harness lives in tests/ and has its own project. -->
