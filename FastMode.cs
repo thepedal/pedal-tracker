@@ -16,7 +16,7 @@
 //   - With Retrigger at Soft, volume changes are ramped over 5 ms, as in
 //     FastTracker 2 itself.
 //
-// Not here: panning, and the song-wide commands.
+// Panning is in Panning.cs.  Not here: the song-wide commands.
 
 using System;
 
@@ -135,7 +135,11 @@ namespace WDE.PedalTracker
         static int Recall(TrackState k, int m, int a) { if (a > 0) k.FtMem[m] = a; return k.FtMem[m]; }
         static void FtSetVol(TrackState k, int vol) => k.OutVol = k.Vol = Math.Clamp(vol, 0, 64);
         static void FtSetPer(TrackState k, double per) => k.OutPer = k.Per = Math.Clamp(per, 1.0, 31999.0);
-        static void FtResetVolume(TrackState k) => FtSetVol(k, k.DefVol);
+        void FtResetVolume(TrackState k)
+        {
+            FtSetVol(k, k.DefVol);
+            if (PanCommandsParam && k.DefPan >= 0) k.Pan = k.DefPan;
+        }
 
         // Starts a note (0 = the last one again) with the wave of the last wave number.
         void FtFire(Voice v, int note)
@@ -147,6 +151,7 @@ namespace WDE.PedalTracker
             if (snap == null) { Fire(v); return; }              // counts the miss
             var ins = _ftInst;
             k.Ins = ins != null && v.ActiveWaveSlot < ins.Length ? ins[v.ActiveWaveSlot] : null;
+            k.DefPan = k.Ins?.Pan ?? -1;
             k.DefVol = Math.Clamp((int)Math.Round(snap.Volume * 64.0), 0, 64);
             k.FtSnap = snap; k.FtFine = k.Fine;
             Fire(v);
@@ -159,6 +164,7 @@ namespace WDE.PedalTracker
             var i = k.Ins;
             k.KeyOff = false; k.FadeVol = 32768; k.FadeSpeed = i?.Fadeout ?? 0;
             if (i != null && i.HasEnvelope) { k.EnvTick = 0xFFFF; k.EnvPos = 0; }
+            if (i != null && i.PanEnvelope.Length >= 2) { k.PanTick = 0xFFFF; k.PanPos = 0; }
             if ((k.VibWave & 4) == 0) k.VibPos = 0;
             if ((k.TremWave & 4) == 0) k.TremPos = 0;
             k.RetrigCnt = 0; k.TremorCnt = 0; k.TremorOn = false;
@@ -187,15 +193,22 @@ namespace WDE.PedalTracker
             var k = v.Trk;
             bool delayed = k.DelayTick >= 0;
             if (n > 0 || !delayed) FtVolume(k, n);
+            FtPanColumn(k, n);
             if (n > 0 && n == k.DelayTick)
             {
                 if (k.FtNote == 0xFF) FtKeyOff(v); else FtFire(v, k.FtNote);
                 if (k.FtIns) FtResetVolume(k);
                 FtResetInstrument(k);                           // here also without a wave number
                 if (k.FtVc >= 0 && k.FtVc <= 0x40) FtSetVol(k, k.FtVc);
+                if (k.FtVc >> 4 == 0xC && PanCommandsParam && (k.FtNote != 0xFF || k.FtIns)) k.Pan = (k.FtVc & 15) << 4;
+                if (k.RowPan >= 0) k.Pan = k.RowPan;
             }
             for (int s = 0; s < Voice.CMD_SLOTS; s++)
+            {
                 FtCmd(v, k, n, v.ActiveCmd[s], v.ActiveArg[s], v.ActiveArg[s] >> 4, v.ActiveArg[s] & 15);
+                FtPanCommand(k, n, v.ActiveCmd[s], v.ActiveArg[s]);
+            }
+            FtOutPan(k);
 
             double env = FtEnvelope(k), per = k.OutPer + FtAutoVibrato(k), vol = k.OutVol / 64.0 * env * (k.FadeVol / 32768.0);
             if (per >= 32000.0 || per < 0.0) vol = 0.0;         // past either end FastTracker stops the wave
@@ -387,28 +400,34 @@ namespace WDE.PedalTracker
             }
             if (i == null || !i.HasEnvelope) return 1.0;
 
-            int p = Math.Min(k.EnvPos, i.Points - 1), val;
-            k.EnvTick = (k.EnvTick + 1) & 0xFFFF;
-            if (k.EnvTick == i.X(p))
+            return EnvRun(i.Envelope, i.Sustain, i.LoopStart, i.LoopEnd, k.KeyOff, ref k.EnvTick, ref k.EnvPos, ref k.EnvAmp, ref k.EnvStep);
+        }
+
+        // One tick of an envelope, 0..1.  sustain and loopEnd: point numbers, -1 = none.
+        static double EnvRun(int[] e, int sustain, int loopStart, int loopEnd, bool keyOff, ref int tick, ref int pos, ref int amp, ref int step)
+        {
+            int points = e.Length / 2, p = Math.Min(pos, points - 1), val;
+            tick = (tick + 1) & 0xFFFF;
+            if (tick == e[p * 2])
             {
-                k.EnvAmp = i.Y(p) * 256;
-                if (i.Loop && p == i.LoopEnd && !(i.HasSustain && p == i.Sustain && k.KeyOff))
+                amp = e[p * 2 + 1] * 256;
+                if (loopEnd >= 0 && p == loopEnd && !(sustain >= 0 && p == sustain && keyOff))
                 {
-                    p = i.LoopStart; k.EnvTick = i.X(p); k.EnvAmp = i.Y(p) * 256;
+                    p = loopStart; tick = e[p * 2]; amp = e[p * 2 + 1] * 256;
                 }
-                k.EnvStep = 0;
-                if (++p < i.Points && !(i.HasSustain && !k.KeyOff && p - 1 == i.Sustain))
+                step = 0;
+                if (++p < points && !(sustain >= 0 && !keyOff && p - 1 == sustain))
                 {
-                    k.EnvPos = p;
-                    int dx = i.X(p) - i.X(p - 1);
-                    if (dx > 0) k.EnvStep = (i.Y(p) - i.Y(p - 1)) * 256 / dx;
+                    pos = p;
+                    int dx = e[p * 2] - e[p * 2 - 2];
+                    if (dx > 0) step = (e[p * 2 + 1] - e[p * 2 - 1]) * 256 / dx;
                 }
-                val = k.EnvAmp;
+                val = amp;
             }
             else
             {
-                val = k.EnvAmp += k.EnvStep;
-                if (val < 0 || val >= 65 * 256) { val = val < 0 ? 0 : 64 * 256; k.EnvStep = 0; }
+                val = amp += step;
+                if (val < 0 || val >= 65 * 256) { val = val < 0 ? 0 : 64 * 256; step = 0; }
             }
             return Math.Min(val, 64 * 256) / 16384.0;
         }
@@ -416,19 +435,26 @@ namespace WDE.PedalTracker
         static void FtSetEnvelope(TrackState k, int tick)
         {
             var i = k.Ins;
-            if (i == null || !i.HasEnvelope) return;
-            k.EnvTick = (tick - 1) & 0xFFFF;
-            int p = 1;
-            while (p < i.Points && tick >= i.X(p)) p++;
-            if (p < i.Points && tick == i.X(p - 1)) { k.EnvPos = p - 1; return; }      // the point itself comes next
-            if (p < i.Points && i.X(p) > i.X(p - 1))
+            if (i == null) return;
+            if (i.HasEnvelope) EnvSeek(i.Envelope, tick, ref k.EnvTick, ref k.EnvPos, ref k.EnvAmp, ref k.EnvStep);
+            // FastTracker looks at the volume envelope's sustain switch here.
+            if (i.HasSustain && i.PanEnvelope.Length >= 2) EnvSeek(i.PanEnvelope, tick, ref k.PanTick, ref k.PanPos, ref k.PanAmp, ref k.PanStep);
+        }
+
+        static void EnvSeek(int[] e, int tick, ref int at, ref int pos, ref int amp, ref int step)
+        {
+            int points = e.Length / 2, p = 1;
+            at = (tick - 1) & 0xFFFF;
+            while (p < points && tick >= e[p * 2]) p++;
+            if (p < points && tick == e[p * 2 - 2]) { pos = p - 1; return; }      // the point itself comes next
+            if (p < points && e[p * 2] > e[p * 2 - 2])
             {
-                k.EnvStep = (i.Y(p) - i.Y(p - 1)) * 256 / (i.X(p) - i.X(p - 1));
-                k.EnvAmp = i.Y(p - 1) * 256 + k.EnvStep * (tick - i.X(p - 1) - 1);
-                k.EnvPos = p;
+                step = (e[p * 2 + 1] - e[p * 2 - 1]) * 256 / (e[p * 2] - e[p * 2 - 2]);
+                amp = e[p * 2 - 1] * 256 + step * (tick - e[p * 2 - 2] - 1);
+                pos = p;
                 return;
             }
-            k.EnvPos = p - 1; k.EnvStep = 0; k.EnvAmp = i.Y(p - 1) * 256;
+            pos = p - 1; step = 0; amp = e[p * 2 - 1] * 256;
         }
 
         static double FtAutoVibrato(TrackState k)
@@ -474,10 +500,10 @@ namespace WDE.PedalTracker
         static readonly string[] FtCmds =
         {
             "Arpeggio", "Slide up", "Slide down", "Tone portamento", "Vibrato", "Portamento + volume slide",
-            "Vibrato + volume slide", "Tremolo", "Pan (ignored)", "Sample offset (x256)", "Volume slide",
+            "Vibrato + volume slide", "Tremolo", "Pan 00-FE", "Sample offset (x256)", "Volume slide",
             "Position jump (ignored)", "Set volume 00-40", "Pattern break (ignored)", "Extended", "Speed 01-1F (tempo ignored)",
             "G  Global volume (ignored)", "H  Global volume slide (ignored)", "(no effect)", "(no effect)", "K  Key off at tick",
-            "L  Envelope position", "(no effect)", "(no effect)", "(no effect)", "P  Pan slide (ignored)", "(no effect)",
+            "L  Envelope position", "(no effect)", "(no effect)", "(no effect)", "P  Pan slide", "(no effect)",
             "R  Retrigger + volume", "(no effect)", "T  Tremor", "(no effect)", "(no effect)", "(no effect)", "X  Extra fine slide",
         };
 
@@ -487,7 +513,7 @@ namespace WDE.PedalTracker
             {
                 0x6 => "Volume down", 0x7 => "Volume up", 0x8 => "Fine volume down", 0x9 => "Fine volume up",
                 0xA => "Vibrato speed", 0xB => "Vibrato depth", 0xF => "Tone portamento",
-                0xC or 0xD or 0xE => "Pan (ignored)", _ => "(no effect)",
+                0xC => "Pan", 0xD => "Pan slide left", 0xE => "Pan slide right", _ => "(no effect)",
             };
             return $"{c:X2}  {s}";
         }

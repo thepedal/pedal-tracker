@@ -18,7 +18,7 @@
 // k.Per is a period on Scream Tracker's clock, not rounded, so Period and
 // pitch can both be slid.
 //
-// Not here: instruments (envelopes, new note actions, fade-out) and pan.  A
+// Not here: instruments (envelopes, new note actions, fade-out).  A
 // track plays one note at a time.
 
 using System;
@@ -27,14 +27,14 @@ namespace WDE.PedalTracker
 {
     public partial class PedalTrackerMachine
     {
-        const int A = 1, D = 4, E = 5, F = 6, G = 7, H = 8, I = 9, J = 10, K_ = 11, L_ = 12, M_ = 13, N_ = 14, O_ = 15,
-                  Q = 17, R_ = 18, S_ = 19, U = 21, Z = 26;
+        const int A = 1, D = 4, E = 5, F = 6, G = 7, H = 8, I = 9, J = 10, K_ = 11, L_ = 12, M_ = 13, N_ = 14, O_ = 15, P_ = 16,
+                  Q = 17, R_ = 18, S_ = 19, U = 21, Y_ = 25, Z = 26;
 
         // Row data: memories, and what has to be known before the note starts.
         void ItRow(Voice v, TrackState k, int slot, int c, int a, ref bool porta, ref int offset)
         {
             int m = c == K_ || c == L_ ? D : c == F ? E : c;
-            if (m == D || m == E || m == I || m == J || m == N_ || m == O_ || m == Q || m == S_)
+            if (m == D || m == E || m == I || m == J || m == N_ || m == O_ || m == Q || m == S_ || m == P_)
             {
                 if (a > 0) k.ItMem[m] = a; else a = k.ItMem[m];
                 v.ActiveArg[slot] = (byte)a;
@@ -65,8 +65,13 @@ namespace WDE.PedalTracker
                     if (x == 0x1) k.Gliss = y != 0;
                     else if (x == 0x3) k.VibWave = y & 3;
                     else if (x == 0x4) k.TremWave = y & 3;
+                    else if (x == 0x5) { k.BrelloWave = y & 3; k.BrelloPos = 0; }
                     else if (x == 0xA) k.OffMem = y * 65536;
                     else if (x == 0xD) k.DelayTick = Math.Max(1, y);
+                    break;
+                case Y_:
+                    if (x > 0) k.BrelloSpeed = x;
+                    if (y > 0) k.BrelloDepth = y;
                     break;
                 case Z:
                     if (a < 0x80) k.Cutoff = a;
@@ -194,8 +199,8 @@ namespace WDE.PedalTracker
             "(no effect)", "A  Speed", "B  Position jump (ignored)", "C  Pattern break (ignored)", "D  Volume slide", "E  Slide down",
             "F  Slide up", "G  Tone portamento", "H  Vibrato", "I  Tremor", "J  Arpeggio", "K  Vibrato + volume slide",
             "L  Portamento + volume slide", "M  Channel volume 00-40", "N  Channel volume slide", "O  Sample offset (x256)",
-            "P  Pan slide (ignored)", "Q  Retrigger + volume", "R  Tremolo", "S  Extended", "T  Tempo (ignored)", "U  Fine vibrato",
-            "V  Global volume (ignored)", "W  Global volume slide (ignored)", "X  Pan (ignored)", "Y  Panbrello (ignored)",
+            "P  Pan slide", "Q  Retrigger + volume", "R  Tremolo", "S  Extended", "T  Tempo (ignored)", "U  Fine vibrato",
+            "V  Global volume (ignored)", "W  Global volume slide (ignored)", "X  Pan 00-FE", "Y  Panbrello",
             "Z  Filter: 00-7F cutoff, 80-8F resonance",
         };
     }

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 thepedal
 //
 // Pedal Tracker - FastTracker 2 instrument settings (v2.4): the volume
-// envelope, fade-out and auto-vibrato of each wave.  ReBuzz saves them with the
+// envelope, fade-out, auto-vibrato and pan of each wave.  ReBuzz saves them with the
 // song through the MachineState property.
 
 using System;
@@ -27,6 +27,13 @@ namespace WDE.PedalTracker
         public int   VibSweep { get; set; }
         public int   VibDepth { get; set; }
         public int   VibRate { get; set; }
+        /// <summary>Pan, 0..255, that a wave number sets; -1 = none.  Used with Pan Commands on (v2.5).</summary>
+        public int   Pan { get; set; } = -1;
+        /// <summary>As Envelope: 0 left, 32 no change, 64 right.</summary>
+        public int[] PanEnvelope { get; set; } = Array.Empty<int>();
+        public int   PanSustain { get; set; } = -1;
+        public int   PanLoopStart { get; set; } = -1;
+        public int   PanLoopEnd { get; set; } = -1;
 
         internal int  Points      => Envelope.Length / 2;
         internal int  X(int i)    => Envelope[i * 2];
@@ -38,22 +45,31 @@ namespace WDE.PedalTracker
         /// <summary>A copy that the audio thread can use without checks.</summary>
         internal XmInstrument Clean()
         {
-            var e = (Envelope ?? Array.Empty<int>()).ToArray();
-            if (e.Length % 2 == 1) Array.Resize(ref e, e.Length - 1);
-            int n = e.Length / 2;
-            for (int i = 0; i < n; i++)
-            {
-                e[i * 2] = Math.Clamp(e[i * 2], i == 0 ? 0 : e[i * 2 - 2], 65535);
-                e[i * 2 + 1] = Math.Clamp(e[i * 2 + 1], 0, 64);
-            }
+            var e = CleanPoints(Envelope); var q = CleanPoints(PanEnvelope);
+            int n = e.Length / 2, m = q.Length / 2;
             bool loop = LoopStart >= 0 && LoopEnd >= LoopStart && LoopEnd < n;
+            bool panLoop = PanLoopStart >= 0 && PanLoopEnd >= PanLoopStart && PanLoopEnd < m;
             return new XmInstrument
             {
                 Wave = Wave, Envelope = e, Sustain = Sustain < n ? Math.Max(-1, Sustain) : -1,
                 LoopStart = loop ? LoopStart : -1, LoopEnd = loop ? LoopEnd : -1,
                 Fadeout = Math.Clamp(Fadeout, 0, 32768), VibType = Math.Clamp(VibType, 0, 3),
                 VibSweep = Math.Clamp(VibSweep, 0, 255), VibDepth = Math.Clamp(VibDepth, 0, 255), VibRate = Math.Clamp(VibRate, 0, 255),
+                Pan = Math.Clamp(Pan, -1, 255), PanEnvelope = q, PanSustain = PanSustain < m ? Math.Max(-1, PanSustain) : -1,
+                PanLoopStart = panLoop ? PanLoopStart : -1, PanLoopEnd = panLoop ? PanLoopEnd : -1,
             };
+        }
+
+        static int[] CleanPoints(int[] points)
+        {
+            var e = (points ?? Array.Empty<int>()).ToArray();
+            if (e.Length % 2 == 1) Array.Resize(ref e, e.Length - 1);
+            for (int i = 0; i < e.Length / 2; i++)
+            {
+                e[i * 2] = Math.Clamp(e[i * 2], i == 0 ? 0 : e[i * 2 - 2], 65535);
+                e[i * 2 + 1] = Math.Clamp(e[i * 2 + 1], 0, 64);
+            }
+            return e;
         }
     }
 
@@ -106,7 +122,7 @@ namespace WDE.PedalTracker
                 var list = XmFile.ReadInstruments(File.ReadAllBytes(d.FileName));
                 SetInstruments(list);
                 System.Windows.MessageBox.Show(
-                    $"{list.Count} instruments have a volume envelope or auto-vibrato.\n\n" +
+                    $"{list.Count} instruments read, {list.Count(i => i.HasEnvelope || i.VibDepth > 0)} of them with a volume envelope or auto-vibrato.\n\n" +
                     "Instrument 1 goes with wave 1, and so on. They are saved with the song.", "Pedal Tracker");
             }
             catch (Exception ex)
@@ -158,7 +174,16 @@ namespace WDE.PedalTracker
                             if ((flags & 2) != 0) x.Sustain = b[p + 227];
                             if ((flags & 4) != 0) { x.LoopStart = b[p + 228]; x.LoopEnd = b[p + 229]; }
                         }
-                        if (x.HasEnvelope || x.VibDepth > 0) list.Add(x);
+                        int pf = b[p + 234], pn = Math.Min(12, (int)b[p + 226]);
+                        if ((pf & 1) != 0 && pn > 0)
+                        {
+                            x.PanEnvelope = new int[pn * 2];
+                            for (int k = 0; k < pn * 2; k++) x.PanEnvelope[k] = U16(p + 177 + k * 2);
+                            if ((pf & 2) != 0) x.PanSustain = b[p + 230];
+                            if ((pf & 4) != 0) { x.PanLoopStart = b[p + 231]; x.PanLoopEnd = b[p + 232]; }
+                        }
+                        if (head >= 16 && next + 16 <= b.Length) x.Pan = b[next + 15];       // the first sample's
+                        list.Add(x);
                     }
                     long data = 0;
                     for (int s = 0; s < samples; s++) data += (uint)I32(next + s * head);

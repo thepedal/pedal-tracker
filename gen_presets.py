@@ -67,6 +67,9 @@ GLOBALS = [
     ("IT Options", 0, 0, 7),
     # ---- appended in v2.4 ----
     ("FT Options", 0, 0, 1),
+    # ---- appended in v2.5 ----
+    ("Pan Law", 0, 0, 2),
+    ("Pan Commands", 0, 0, 1),
 ]
 
 # Every preset carries every global, so a preset picked from ReBuzz's menu

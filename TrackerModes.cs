@@ -55,7 +55,7 @@ namespace WDE.PedalTracker
         void ModeReset()
         {
             _speedDirty = true;
-            foreach (var v in _voices) { v.Trk.Reset(); v.PendingInc = 0; v.OwnVolume = _mode != MODE_MATILDE; }
+            foreach (var v in _voices) { v.Trk.Reset(); SetPan(v.Trk, v.ColumnPan); v.PendingInc = 0; v.OwnVolume = _mode != MODE_MATILDE; }
         }
 
         // ── Row data ─────────────────────────────────────────────────────────
@@ -88,7 +88,11 @@ namespace WDE.PedalTracker
             {
                 var v = _voices[t];
                 bool any = v.HasNewNote || v.HasNewWave || v.HasNewVolume || v.HasNewCmd[0] || v.HasNewCmd[1];
-                if (!any && !newRow) continue;
+                if (!any && !newRow)
+                {
+                    if (v.HasNewPan) { v.HasNewPan = false; v.ColumnPan = PanOfColumn(v.PendingPan); SetPan(v.Trk, v.ColumnPan); }     // the slider moved
+                    continue;
+                }
                 for (int s = 0; s < Voice.CMD_SLOTS; s++)
                 {
                     if (v.HasNewCmd[s])
@@ -100,6 +104,14 @@ namespace WDE.PedalTracker
                     else if (newRow) { v.ActiveCmd[s] = 0; v.ActiveArg[s] = 0; }
                 }
                 if (_mode == MODE_FT2) FtRow(v); else RowStart(v);
+                v.Trk.RowPan = -1;
+                if (v.HasNewPan)
+                {
+                    v.HasNewPan = false;
+                    v.Trk.RowPan = v.ColumnPan = PanOfColumn(v.PendingPan);
+                    v.Trk.Brello = 0;
+                    v.Trk.Pan = v.ColumnPan;                // after the instrument's own, before the commands
+                }
                 RunTick(v, _tick);
             }
         }
@@ -276,7 +288,7 @@ namespace WDE.PedalTracker
             k.Fold = k.FoldTry;
             k.Per = k.NotePer = per;
             if (_mode != MODE_FT2) k.Target = 0;
-            if (_mode == MODE_IT) { k.VibPos = 0; k.TremPos = 0; }
+            if (_mode == MODE_IT) { k.VibPos = 0; k.TremPos = 0; k.Brello = 0; }
             if (_mode == MODE_MED || (k.VibWave < 4 && _mode != MODE_FT2)) k.VibPos = 0;
             if (_mode == MODE_MED || (k.TremWave < 4 && _mode != MODE_FT2)) k.TremPos = 0;
             k.HoldLeft = _mode == MODE_MED && k.InitHold > 0 ? k.InitHold : -1;
@@ -313,6 +325,7 @@ namespace WDE.PedalTracker
             v.HasPendingTrigger = false; v.PendingSnap = null;
             v.Active = true;
             v.TargetGain = 1f;
+            k.PanFresh = true;
             v.PortaActive = v.VibratoActive = false;
             if (sounding)
             {
@@ -379,7 +392,7 @@ namespace WDE.PedalTracker
             }
             if (k.Fade > 0) { k.Vol -= k.Fade; if (k.Vol <= 0) { k.Vol = 0; k.Fade = 0; } }
 
-            k.Bend = 0; k.TempVol = -1; k.ArpPer = 0;
+            k.Bend = 0; k.TempVol = -1; k.ArpPer = 0; k.OutPan = Math.Clamp(k.Pan + k.Brello, 0, 256);
             if (n > 0 && n == k.DelayTick && !k.DelayRetrig)
             {
                 if (k.DelayVol >= 0) { k.Vol = k.DelayVol; k.DelayVol = -1; }
@@ -389,6 +402,7 @@ namespace WDE.PedalTracker
             for (int s = 0; s < Voice.CMD_SLOTS; s++)
             {
                 int c = v.ActiveCmd[s], a = v.ActiveArg[s];
+                PanCommand(k, n, c, a, a >> 4, a & 15);
                 if (_mode == MODE_IT) { ItTick(v, k, n, c, a, a >> 4, a & 15); continue; }
                 if (_mode == MODE_S3M) { S3mTick(v, k, n, c, a, a >> 4, a & 15); continue; }
                 if (c == 0 && a == 0) continue;
@@ -618,9 +632,11 @@ namespace WDE.PedalTracker
                     var v = _voices[t];
                     if (!v.Active) continue;
                     any = true;
+                    int hold = FadeLeft(v);
                     if (_mode == MODE_FT2) FtRender(t, v, L[t], R[t], len, interp, emulate, in dac, at);
                     else RenderVoice(t, v, L[t], R[t], len, interp, emulate, in dac, at);
                     if (_mode == MODE_IT) ItFilter(v.Trk, L[t], R[t], at, len);
+                    ApplyPan(v, L[t], R[t], at, len, hold);
                 }
                 at += len;
                 _rowPos = Math.Min(_rowPos + len, int.MaxValue / 2);
@@ -632,7 +648,7 @@ namespace WDE.PedalTracker
         static readonly string[] PtCmds =
         {
             "Arpeggio", "Slide up", "Slide down", "Tone portamento", "Vibrato", "Portamento + volume slide",
-            "Vibrato + volume slide", "Tremolo", "(no effect)", "Sample offset (x256)", "Volume slide",
+            "Vibrato + volume slide", "Tremolo", "Pan 00-FE", "Sample offset (x256)", "Volume slide",
             "Position jump (ignored)", "Set volume 00-40", "Pattern break (ignored)", "Extended", "Speed 01-1F (tempo ignored)",
         };
         static readonly string[] MedCmds =
@@ -651,13 +667,15 @@ namespace WDE.PedalTracker
             "F  Slide up", "G  Tone portamento", "H  Vibrato", "I  Tremor", "J  Arpeggio", "K  Vibrato + volume slide",
             "L  Portamento + volume slide", "M  (no effect)", "N  (no effect)", "O  Sample offset (x256)", "P  (no effect)",
             "Q  Retrigger + volume", "R  Tremolo", "S  Extended", "T  Tempo (ignored)", "U  Fine vibrato",
-            "V  Global volume (ignored)", "W  (no effect)", "X  Pan (ignored)", "Y  (no effect)", "Z  (no effect)",
+            "V  Global volume (ignored)", "W  (no effect)", "X  Pan 00-80", "Y  (no effect)", "Z  (no effect)",
         };
 
         string DescribeModeCmd(int cmd)
         {
             var names = _mode == MODE_MED ? MedCmds : _mode == MODE_S3M ? S3mCmds : _mode == MODE_IT ? ItCmds : _mode == MODE_FT2 ? FtCmds : PtCmds;
-            return cmd < names.Length ? string.Format("{0:X2}  {1}", cmd, names[cmd]) : string.Format("{0:X2}  (no effect)", cmd);
+            string s = cmd < names.Length ? names[cmd] : _mode == MODE_MED && cmd == 0x2E ? "Pan: F0 left, 00 centre, 10 right" : "(no effect)";
+            if (s.Contains("Pan") && !PanCommandsParam) s += " (Pan Commands is off)";
+            return string.Format("{0:X2}  {1}", cmd, s);
         }
     }
 }

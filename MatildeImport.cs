@@ -69,6 +69,7 @@ namespace WDE.PedalTracker
             { "Arg",        "Arg"    },
             { "Cmd2",       "Cmd2"   },
             { "Arg2",       "Arg2"   },
+            { "Pan",        "Pan"    },
         };
 
         // ── Public entry point ───────────────────────────────────────────────

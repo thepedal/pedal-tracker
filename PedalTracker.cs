@@ -61,7 +61,7 @@ namespace WDE.PedalTracker
         OutputCount = MAX_VOICES + 1)]      // master + one per track
     public partial class PedalTrackerMachine : IBuzzMachine, INotifyPropertyChanged, IDisposable
     {
-        internal const string Version = "2.4.1";
+        internal const string Version = "2.5.0";
 
         // ── Constants ────────────────────────────────────────────────────────
         public const int MAX_VOICES = 16;        // matches Matilde's track limit
@@ -105,6 +105,7 @@ namespace WDE.PedalTracker
         IParameter _ownArg0Param;
         IParameter _ownCmd1Param;
         IParameter _ownArg1Param;
+        IParameter _ownPanParam;
         // pvalue readers: track -> raw pvalue (NoValue if unavailable).
         // The backing field changed type between ReBuzz builds — it was a
         // ConcurrentDictionary<int,int> up to ~1818 and is an int[256] in
@@ -117,6 +118,7 @@ namespace WDE.PedalTracker
         System.Func<int, int> _ownArg0PValues;
         System.Func<int, int> _ownCmd1PValues;
         System.Func<int, int> _ownArg1PValues;
+        System.Func<int, int> _ownPanPValues;
 
         // ── Per-row gating ───────────────────────────────────────────────────
         // The previous implementation watched MasterInfo.PosInTick wrapping
@@ -750,6 +752,20 @@ namespace WDE.PedalTracker
         public int FtOptionsParam { get; set; } = 0;
         bool FtAmiga => (FtOptionsParam & 1) != 0;
 
+        // Appended in v2.5 (Panning.cs).
+        [ParameterDecl(
+            Name              = "Pan Law",
+            Description       = "How loud the sides are when a track is panned; the centre is the same in all three",
+            ValueDescriptions = new[] { "Balance (near side stays as it is)", "Constant power (up to +3 dB)", "Linear (up to +6 dB)" },
+            DefValue          = 0)]
+        public int PanLawParam { get; set; } = 0;
+
+        [ParameterDecl(
+            Name        = "Pan Commands",
+            Description = "Tracker modes: follow the pan commands in the patterns (the Pan column always works)",
+            DefValue    = false)]
+        public bool PanCommandsParam { get; set; } = false;
+
         internal SamplerModel CurrentModel => Models.Get(_model);
         internal bool IsCustom => _model == Models.CUSTOM;
 
@@ -1049,6 +1065,21 @@ namespace WDE.PedalTracker
             DefValue    = 0)]
         public void SetArg2(int value, int track) => StoreArg(track, 1, value);
 
+        // 8) Pan (appended in v2.5)
+        [ParameterDecl(
+            Name        = "Pan",
+            Description = "Pan of the track (00 = left, 80 = centre, FE = right)",
+            MinValue    = 0,
+            MaxValue    = 0xFE,
+            DefValue    = 0x80)]
+        public void SetTrackPan(int value, int track)
+        {
+            if ((uint)track >= MAX_VOICES || value == 0xFF) return;
+            var v = _voices[track];
+            v.PendingPan = (byte)value;
+            v.HasNewPan  = true;
+        }
+
         void StoreCmd(int track, int slot, int value)
         {
             if ((uint)track >= MAX_VOICES) return;
@@ -1135,6 +1166,9 @@ namespace WDE.PedalTracker
                     if (value == 0x80) return "80  (unity, 0.0 dB)";
                     double db = 40.0 * System.Math.Log10(value / 128.0);
                     return string.Format("{0:X2}  ({1:+0.0;-0.0;0.0} dB)", value, db);
+
+                case "Pan":
+                    return value == 0xFF ? "(no change)" : DescribePan(value);
 
                 case "Master":
                     // Global Master volume — 0x8000 = unity.
@@ -1351,7 +1385,9 @@ namespace WDE.PedalTracker
                 anyActive = true;
                 // Render with master=1.0; we apply MasterParam later to
                 // out 0 only.  Track-level Volume column already in v.Volume.
+                int hold = FadeLeft(v);
                 RenderVoice(t, v, tL[t], tR[t], n, interp, emulate, in dac);
+                ApplyPan(v, tL[t], tR[t], 0, n, hold);
             }
             }
 
@@ -1564,6 +1600,7 @@ namespace WDE.PedalTracker
             for (int t = 0; t < MAX_VOICES; t++)
             {
                 var v = _voices[t];
+                if (v.HasNewPan) { v.HasNewPan = false; v.ColumnPan = PanOfColumn(v.PendingPan); SetPan(v.Trk, v.ColumnPan); }
 
                 // ── Wave change (without triggering) ─────────────────────────
                 // Matilde semantics: changing the Wave column resets the
@@ -1813,6 +1850,7 @@ namespace WDE.PedalTracker
             v.DacFallback   = false;
             v.OnDac         = _emulation && snap.Device != null;   // silent here, so no crossfade
             v.XfLeft        = 0;
+            v.Trk.PanFresh  = true;
             PitchTrace($"TRIGimm t={Array.IndexOf(_voices, v)} midi={midi} inc={newIncrement:F4}");
 
             // Reset any in-flight portamento on a fresh trigger (sliding to a
@@ -2402,6 +2440,14 @@ namespace WDE.PedalTracker
                     v.PendingArg[1] = (byte)pv;
                     v.HasNewCmd[1]  = true;
                 }
+
+                // Pan
+                if (_ownPanPValues != null &&
+                    (pv = _ownPanPValues(t)) != _ownPanParam.NoValue && pv != 0xFF && !v.HasNewPan)
+                {
+                    v.PendingPan = (byte)pv;
+                    v.HasNewPan  = true;
+                }
             }
         }
 
@@ -2421,6 +2467,7 @@ namespace WDE.PedalTracker
                     _ownArg0Param   = FindParam(pars, "Arg");
                     _ownCmd1Param   = FindParam(pars, "Cmd2");
                     _ownArg1Param   = FindParam(pars, "Arg2");
+                    _ownPanParam    = FindParam(pars, "Pan");
                     if (_ownNoteParam == null) return false;
                 }
 
@@ -2431,6 +2478,7 @@ namespace WDE.PedalTracker
                 _ownArg0PValues   = _ownArg0PValues   ?? GetPValuesField(_ownArg0Param);
                 _ownCmd1PValues   = _ownCmd1PValues   ?? GetPValuesField(_ownCmd1Param);
                 _ownArg1PValues   = _ownArg1PValues   ?? GetPValuesField(_ownArg1Param);
+                _ownPanPValues    = _ownPanPValues    ?? GetPValuesField(_ownPanParam);
                 return _ownNotePValues != null;
             }
             catch { return false; }

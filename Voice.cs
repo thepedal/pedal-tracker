@@ -23,6 +23,9 @@ namespace WDE.PedalTracker
         public bool HasNewVolume;
         public byte PendingWave;       // 0..max wave; 0 = no change
         public bool HasNewWave;
+        public byte PendingPan;        // the Pan column
+        public bool HasNewPan;
+        public int  ColumnPan = 128;   // its last value: where the track goes back to
         public readonly byte[] PendingCmd = new byte[CMD_SLOTS];
         public readonly byte[] PendingArg = new byte[CMD_SLOTS];
         public readonly bool[] HasNewCmd = new bool[CMD_SLOTS];
@@ -158,6 +161,7 @@ namespace WDE.PedalTracker
             PendingNote = 0;     HasNewNote   = false;
             PendingVolume = 0xFF; HasNewVolume = false;
             PendingWave = 0;     HasNewWave   = false;
+            HasNewPan = false;   ColumnPan = 128;
             for (int s = 0; s < CMD_SLOTS; s++)
             {
                 PendingCmd[s] = 0; PendingArg[s] = 0; HasNewCmd[s] = false;
@@ -543,6 +547,14 @@ namespace WDE.PedalTracker
         public int    AvPos, AvAmp, AvSweep; // auto-vibrato
         public float  VolTo, VolStep;        // volume ramp
         public int    InitHold, InitDecay, HoldLeft, Decay, Fade;
+        // Pan (Panning.cs): 0..256, 128 = centre
+        public int    Pan, OutPan;           // as set, and as heard (panbrello, envelope)
+        public int    RowPan;                // this row's Pan column, -1 = none
+        public float  PanL, PanR;            // gains now, on their way to OutPan's
+        public bool   PanFresh;              // a note has just started: no ramp
+        public int    DefPan;                // FastTracker 2: pan of the instrument that is playing, -1 = none
+        public int    BrelloPos, BrelloSpeed, BrelloDepth, BrelloWave, Brello;
+        public int    PanTick, PanPos, PanAmp, PanStep;
 
         public TrackState() => Reset();
 
@@ -560,6 +572,8 @@ namespace WDE.PedalTracker
             System.Array.Clear(FtMem); FtNote = 0; FtVc = -1; FtIns = KeyOff = FtArp = FtVib = false; NoteSemi = OutPer = 0; OutVol = 64; FtSnap = null; FtFine = 999; FtVk = PortaDir = 0; DefVol = 64; Ins = null;
             FadeVol = 32768; FadeSpeed = 0; EnvTick = 0xFFFF; EnvPos = EnvAmp = EnvStep = 0; AvPos = AvAmp = AvSweep = 0; VolTo = 1f; VolStep = 0;
             InitHold = InitDecay = Decay = Fade = 0; HoldLeft = -1;
+            Pan = OutPan = 128; RowPan = DefPan = -1; PanL = PanR = 1f; PanFresh = false;
+            BrelloPos = BrelloSpeed = BrelloDepth = BrelloWave = Brello = 0; PanTick = 0xFFFF; PanPos = PanAmp = PanStep = 0;
         }
     }
 }

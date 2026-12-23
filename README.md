@@ -17,13 +17,22 @@ Its **Mode** sets how patterns are read: Matilde (the default), ProTracker,
 OctaMED, Scream Tracker 3, Impulse Tracker, FastTracker 1 or FastTracker 2. The
 two choices are independent.
 
-> **Status: v2.4.1.** The tempo fix has been checked in ReBuzz: a recording matches
-> the offline tests to 1 step of 16-bit rounding. FastTracker 2 mode has played a
-> whole converted song in ReBuzz, but many of its commands have been tested offline
-> only, and so has FastTracker 1 mode. The other modes have been played in ReBuzz. In
-> Matilde mode the output is still bit-identical to 1.7.3 with Emulation off.
+> **Status: v2.5.0.** Panning has been tested offline only. With no pan in use, the output is
+> bit-identical to 2.4.1 in every mode. The tempo fix of 2.4.1 and a converted FastTracker 2 test
+> song with envelopes, slides and tempo changes have been checked in ReBuzz against the offline
+> tests: the recordings match to 1 step of 16-bit rounding.
 
 ---
+
+## What's new in 2.5.0
+
+- **Pan**, a new last column on every track: `00` left, `80` centre, `FE` right. It works in
+  every mode, and on the track's own output too.
+- **Pan Commands**, a new switch: with it on, the tracker modes follow the pan commands in their
+  patterns. It is off by default, so songs that hold such commands sound as before.
+- **Pan Law**, a new parameter: how loud a track gets at the sides. See *Panning*.
+- **FastTracker 2 instruments** now carry their pan and pan envelope as well. Load the `.xm` again to add them.
+- With no pan in use, songs sound exactly as in 2.4.1.
 
 ## What's new in 2.4.1
 
@@ -160,6 +169,7 @@ two choices are independent.
 | **Arg** | 00 … FE | 0 | argument for first effect |
 | **Cmd2** | 00 … FE | 0 | second effect command (runs alongside the first) |
 | **Arg2** | 00 … FE | 0 | argument for second effect |
+| **Pan** | 00 … FE | 80 = centre | stays until it is changed; see *Panning* |
 
 The two effect columns run independently every row, so any two compatible
 effects can be combined — e.g. `04` vibrato in column 1 with `0A` volume slide
@@ -321,8 +331,7 @@ it (as ProTracker does).
 `00` as the argument repeats the last one. As in Scream Tracker, D, E, F, I, J, K, L,
 Q, R and S share one memory; G, O and H/U have their own.
 
-Not supported: B, C, T, V (song-wide), S8 and X (pan: use the connection, or one
-Pedal Tracker per position), S1, SA, SB, SE, SF, M, N, P, W, Y and Z.
+Not supported: B, C, T, V (song-wide), S1, SA, SB, SE, SF, M, N, P, W, Y and Z.
 
 ### Impulse Tracker commands
 
@@ -351,7 +360,7 @@ own with Compatible Gxx).
 the module: linear or Amiga slides, Old Effects, and Compatible Gxx.
 
 Not supported: instruments (envelopes, new note actions, fade-outs), sustain loops,
-and B, C, T, V, W (song-wide), P, X, Y, S5, S8, S9 (pan), S6, S7, SB, SE and SF. A
+and B, C, T, V, W (song-wide), S9 (surround), S6, S7, SB, SE and SF. A
 track plays one note at a time.
 
 ### FastTracker 1 commands
@@ -405,7 +414,7 @@ column is spare.
 
 **Instruments.** With Mode on FastTracker 2, right-click the machine and choose
 **Load instrument envelopes from an .xm file...**. It reads each instrument's volume
-envelope, fade-out and auto-vibrato, and gives them to the wave with the same number
+and pan envelopes, pan, fade-out and auto-vibrato, and gives them to the wave with the same number
 (instrument 5 to wave 5). It doesn't load the samples. ReBuzz saves the settings with
 the song. Without an envelope, a note-off cuts the note, as in FastTracker.
 
@@ -424,8 +433,37 @@ the song. Without an envelope, a note-off cuts the note, as in FastTracker.
 One thing is not as in FastTracker: a portamento on a track that hasn't played yet
 starts the note.
 
-Not supported: pan and its envelope, more than one sample per instrument (give each
+Not supported: more than one sample per instrument (give each
 its own wave), G and H (global volume), and B, D, E6, EE and tempo (song-wide).
+
+## Panning
+
+The **Pan** column places a track from `00` (left) through `80` (centre) to `FE` (right), and it
+stays there. Its value in the parameter window is where the track starts.
+
+**Pan Law** sets the level at the sides. The centre is the same in all three:
+
+| Pan Law | Hard left or right | Use |
+|---|---|---|
+| Balance | as loud as in the centre | the default; a panned track is never louder |
+| Constant power | +3 dB | FastTracker 2 songs |
+| Linear | +6 dB | Scream Tracker 3, Impulse Tracker and `.mod` songs |
+
+With **Pan Commands** on, the tracker modes also follow these:
+
+| Mode | Commands |
+|---|---|
+| ProTracker, FastTracker 1 | `08 xx`, `0E 8x` |
+| OctaMED | `2E xx`: `F0` left, `00` centre, `10` right |
+| Scream Tracker 3 | `13 8x` (S8x), `18 xx` (Xxx, `00`-`80`; `A4`, surround, plays in the centre) |
+| Impulse Tracker | `13 8x`, `18 xx` (`00`-`FE`), `10 xy` slide, `19 xy` panbrello, `13 5x` its wave |
+| FastTracker 2 | `08 xx`, `19 xy` slide, volume column `Cx` `Dx` `Ex`, and each instrument's pan and pan envelope |
+
+A pan change under a sounding note takes 64 samples for a full side; with Retrigger at Instant it
+is immediate. A new note always starts at its own place. A stereo wave is balanced, not moved.
+
+FastTracker's oddities are kept: `D0` in the volume column jumps to the left, and a pan envelope
+that waits at its sustain point stays there after the key-off.
 
 ## Outputs, mutes and import
 
@@ -666,7 +704,7 @@ every model). Next come the model parameters: **Model**, **Rate**,
 **Tone**, **Reso**, **Grit**, **Age**, **Variant** and **Stereo** (see
 *Character controls*). Last come **Mode**, **Speed**, **MED Options**,
 **Retrigger**, **IT Options** and **FT Options** (see *The tracker modes*); all but Mode do nothing
-in Matilde mode.
+in Matilde mode. **Pan Law** and **Pan Commands** end the list (see *Panning*).
 
 **Songs saved with Pedal Tracker DAC v1.0** have no Model setting, so they open with the default
 model (Akai S950). Set Model to Custom to get their original sound back.
@@ -768,6 +806,7 @@ referenced from the install folder).
 | `TrackerModes.cs` | the ProTracker, FastTracker 1, OctaMED and Scream Tracker 3 modes: ticks, periods and commands |
 | `ImpulseMode.cs` | Impulse Tracker mode: its commands and filter |
 | `FastMode.cs` | FastTracker 2 mode: its commands, periods and envelopes |
+| `Panning.cs` | track pan: the laws, the pan commands and the ramp |
 | `Instruments.cs` | instrument settings: the `.xm` reader, and saving with the song |
 | `Interpolation.cs` | six interpolation kernels, including the sinc tables |
 | `Wavetable.cs` | wave snapshots, multi-layer aware |
