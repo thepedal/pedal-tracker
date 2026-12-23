@@ -61,7 +61,7 @@ namespace WDE.PedalTracker
         OutputCount = MAX_VOICES + 1)]      // master + one per track
     public partial class PedalTrackerMachine : IBuzzMachine, INotifyPropertyChanged, IDisposable
     {
-        internal const string Version = "2.7.0";
+        internal const string Version = "2.8.0";
 
         // ── Constants ────────────────────────────────────────────────────────
         public const int MAX_VOICES = 16;        // matches Matilde's track limit
@@ -243,7 +243,7 @@ namespace WDE.PedalTracker
         {
             this.host = host;
             _voices = new Voice[MAX_VOICES];
-            for (int i = 0; i < MAX_VOICES; i++) _voices[i] = new Voice();
+            for (int i = 0; i < MAX_VOICES; i++) _voices[i] = new Voice { Track = i };
 
             // Precompute sinc tables eagerly on the construction thread.
             // This avoids any chance of the audio thread waiting on table

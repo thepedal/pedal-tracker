@@ -137,8 +137,9 @@ namespace WDE.PedalTracker
                 k.Fine = 0;
                 k.C2 = 0;
                 k.Offset = med ? 0 : k.Offset;
-                k.InitHold = k.InitDecay = 0;
-                if (med && note == 0 && k.HoldLeft >= 0) k.HoldLeft += _speedNow;   // a wave alone keeps a held note going
+                var sound = med ? MedSoundOf(v.ActiveWaveSlot) : null;
+                k.InitHold = sound?.Hold ?? 0; k.InitDecay = sound?.Decay ?? 0;
+                if (med && note == 0 && k.HoldLeft >= 0 && !k.KeepHold) k.HoldLeft += _speedNow;   // a wave alone keeps a held note going
             }
             if (v.HasNewVolume)
             {
@@ -146,6 +147,7 @@ namespace WDE.PedalTracker
                 k.Vol = Math.Min(64, (int)v.PendingVolume);
             }
 
+            k.KeepHold = false;
             k.DelayTick = -1; k.RetrigTicks = 0; k.DelayRetrig = k.DelayNote = false; k.DelayVol = -1;
             // Impulse Tracker: a wave number alone starts a note that has ended
             // again, unless a note cut ended it.  On one let go it starts the
@@ -214,11 +216,12 @@ namespace WDE.PedalTracker
                         if (a == 0xF2) k.DelayTick = 3;
                         else if (a == 0xFD) keepPitch = true;
                         break;
-                    case 0x15: { int f = (sbyte)a; if (f >= -8 && f <= 7) k.Fine = f; break; }
+                    case 0x15: { int f = (sbyte)a; if (a is >= 0x70 and < 0x80) f = a - 0x80; if (f >= -16 && f <= 15) k.Fine = f; break; }
                     case 0x19: k.Offset = a * 256; break;
                     case 0x1F:
                         if (x > 0 || y > 0) { k.DelayTick = x; k.RetrigTicks = y; k.DelayRetrig = true; }
                         break;
+                    case 0x38: k.KeepHold = true; break;            // not OctaMED's: see OctaMed.cs
                 }
             }
             if (med) offset = k.Offset;
@@ -228,17 +231,17 @@ namespace WDE.PedalTracker
             else if (off)
             {
                 v.TargetGain = 0f; v.HasPendingTrigger = false; v.PendingSnap = null;
-                k.HoldLeft = -1;
+                k.HoldLeft = -1; k.SynOn = false;
             }
             // Scream Tracker delays the whole row, its volume included.
             if (s3m && k.DelayTick > 0) { k.DelayVol = k.Vol; k.Vol = oldVol; }
             if (note == 0) { if (!k.DelayRetrig && !s3m) k.DelayTick = -1; return; }
 
             int midi = note < 0 ? k.NoteMidi : MidiFromBuzzNote((byte)note);
-            if ((porta || keepPitch) && v.Active && v.Snap != null)
+            if ((porta || keepPitch) && (med ? k.Per > 0 : v.Active) && v.Snap != null)       // OctaMED: never a new note, even in silence
             {
                 double p = PeriodOf(v, midi, out _, k.Fold);
-                if (p > 0) { if (keepPitch) { k.Per = p; k.NoteMidi = midi; } else k.Target = p; }
+                if (p > 0) { if (keepPitch) { k.Per = p; k.NoteMidi = midi; } else k.Target = p; if (med) { k.NotePer = p; k.NoteMidi = midi; } }
                 if (_mode == MODE_IT && (waved || offset >= 0))
                 {
                     // Another sample takes over from its start (a sample offset moves within the same one), at the pitch the old one had reached.
@@ -256,6 +259,7 @@ namespace WDE.PedalTracker
             }
             k.NoteMidi = midi;
             k.DelayNote = k.DelayTick > 0;
+            if (med && k.DelayTick >= 0) k.HoldLeft = k.InitHold > 0 ? k.InitHold : -1;     // the hold of a late note starts with the row
             k.StartPos = Math.Max(0, offset);
             if (k.DelayTick < 0) { if (_mode == MODE_IT) { RingOn(v, oldVol, oldChan); ItStart(v); } Fire(v); }
         }
@@ -295,12 +299,19 @@ namespace WDE.PedalTracker
             bool exact = Math.Abs(root - whole) <= root * 0.51 / snap.SampleRate + 1e-6;
             int i = exact ? Array.IndexOf(Std, (int)whole) : -1;
             if (i >= 0 && ft == 0 && i + d >= 0 && i + d < Std.Length) p = Std[i + d];
+            else if (_mode == MODE_MED && i >= 0 && ft == 0 && i + d < 0 && i + d >= -24) p = Std[(i + d + 24) % 12] * (i + d >= -12 ? 2 : 4);
             else
             {
-                p = (exact ? whole : root) * Math.Pow(2.0, -d / 12.0 - ft / 96.0);
+                double from = exact ? whole : root;
+                if (_mode == MODE_MED && exact && whole >= 404 && whole <= 453)     // an Amiga sample's root with finetune: before rounding
+                {
+                    double tuned = 428.0 * Math.Pow(2.0, -Math.Round(96.0 * Math.Log2(428.0 / whole)) / 96.0);
+                    if (Math.Round(tuned) == whole) from = tuned;
+                }
+                p = from * Math.Pow(2.0, -d / 12.0 - ft / 96.0);
                 if (exact) p = Math.Round(p);
             }
-            if (fold == 0) { fold = 1; while (p * fold < (_mode == MODE_FT1 ? 28.0 : 113.0)) fold *= 2; }
+            if (fold == 0) { fold = 1; while (p * fold < (_mode == MODE_FT1 ? 28.0 : _mode == MODE_MED ? 107.5 : 113.0)) fold *= 2; }
             v.Trk.FoldTry = fold;
             return p * fold;
         }
@@ -318,9 +329,9 @@ namespace WDE.PedalTracker
             if (_emulation && snap.Device == null) EnsureDevices(EnsureWaveSnapshots(v.ActiveWaveSlot));
 
             k.Fold = k.FoldTry; k.HardCut = false;
-            k.SndMidi = k.NoteMidi; k.SndWave = v.ActiveWaveSlot;
+            k.SndMidi = k.NoteMidi; k.SndWave = v.ActiveWaveSlot; k.SndFine = k.Fine;
             k.Per = k.NotePer = per;
-            if (_mode != MODE_FT2) k.Target = 0;
+            if (_mode != MODE_FT2 && _mode != MODE_MED) k.Target = 0;       // OctaMED slides on to an old target
             if (_mode == MODE_IT) { k.VibPos = 0; k.Brello = 0; }      // the tremolo runs on
             if (_mode == MODE_MED || (k.VibWave < 4 && _mode != MODE_FT2)) k.VibPos = 0;
             if (_mode == MODE_MED || (k.TremWave < 4 && _mode != MODE_FT2 && _mode != MODE_IT)) k.TremPos = 0;
@@ -328,6 +339,7 @@ namespace WDE.PedalTracker
             k.Decay = k.InitDecay; k.Fade = 0;
             k.Gain = Math.Max(1f, snap.Volume);
 
+            if (_mode == MODE_MED) MedStart(k, v.ActiveWaveSlot);
             int pos = k.StartPos;
             if (pos >= snap.Length && _mode == MODE_IT && !ItOld) pos = 0;     // ignored
             else if (pos >= snap.Length && (Letters || _mode == MODE_FT2))
@@ -343,7 +355,8 @@ namespace WDE.PedalTracker
             _triggerSuccess++;
 
             bool sus = _mode == MODE_IT && k.SusArm;
-            v.PendingSus = sus;
+            v.PendingSus = sus; v.Swap = false;
+            if (k.SynOn) { var h = k.Ins.Shapes; pos = Math.Min(h[0], snap.Length - 1); if (h[1] > 0) { v.PendingSus = true; v.PendingSusPing = false; v.PendingSusStart = h[0]; v.PendingSusEnd = h[1]; } }
             if (sus) { v.PendingSusStart = k.Ins.WaveSusStart; v.PendingSusEnd = k.Ins.WaveSusEnd; v.PendingSusPing = k.Ins.WaveSusPing != 0; }
             if (sounding && RetriggerParam == 0)
             {
@@ -415,26 +428,27 @@ namespace WDE.PedalTracker
             else                  { k.Per -= k.PortaSpeed; if (k.Per <= k.Target) { k.Per = k.Target; k.Target = 0; } }
         }
 
-        void SlideUp(TrackState k, int a)   => k.Per = _mode == MODE_FT1 ? Math.Max(28.0, k.Per - a) : Math.Max(Math.Min(113.0, k.Per), k.Per - a);
+        void SlideUp(TrackState k, int a)   => k.Per = _mode == MODE_FT1 ? Math.Max(28.0, k.Per - a) : _mode == MODE_MED ? Math.Max(113.0, k.Per - a) : Math.Max(Math.Min(113.0, k.Per), k.Per - a);
         void SlideDown(TrackState k, int a) => k.Per = _mode == MODE_MED || _mode == MODE_FT1 ? k.Per + a : Math.Min(Math.Max(856.0, k.Per), k.Per + a);
 
         void RunTick(Voice v, int n)
         {
             if (_mode == MODE_FT2) { FtTick(v, n); return; }
             var k = v.Trk;
-            if (_mode == MODE_MED && k.HoldLeft >= 0 && --k.HoldLeft < 0)
+            if (_mode == MODE_MED && k.HoldLeft >= 0 && !k.KeepHold && --k.HoldLeft < 0)
             {
-                if (k.Decay > 0) k.Fade = k.Decay;
+                if (k.SynOn) { k.SynPos[0] = k.Decay; k.SynWait[0] = 0; }
+                else if (k.Decay > 0) k.Fade = k.Decay;
                 else v.TargetGain = 0f;
             }
-            if (k.Fade > 0) { k.Vol -= k.Fade; if (k.Vol <= 0) { k.Vol = 0; k.Fade = 0; } }
+            if (k.Fade > 0) { k.Vol -= k.Fade; if (k.Vol < 0) { k.Vol = 0; k.Fade = 0; } }
 
-            k.Bend = 0; k.TempVol = -1; k.ArpPer = 0; k.OutPan = Math.Clamp(k.Pan + k.Brello, 0, 256);
+            k.Bend = k.BendArp = k.BendVib = 0; k.TempVol = -1; k.ArpPer = 0; k.OutPan = Math.Clamp(k.Pan + k.Brello, 0, 256);
             if (n > 0 && n == k.DelayTick && !k.DelayRetrig)
             {
                 int oldVol = k.Vol;
                 if (k.DelayVol >= 0) { k.Vol = k.DelayVol; k.DelayVol = -1; }
-                if (!Letters || k.DelayNote) { if (_mode == MODE_IT) { RingOn(v, oldVol, k.ChanVol); ItStart(v); } Fire(v); }
+                if (!Letters || k.DelayNote) { if (_mode == MODE_IT) { RingOn(v, oldVol, k.ChanVol); ItStart(v); } if (_mode == MODE_MED) MedAgain(v, k, n); else Fire(v); }
             }
 
             for (int s = 0; s < Voice.CMD_SLOTS; s++)
@@ -468,6 +482,12 @@ namespace WDE.PedalTracker
                 factor = ItInstrumentTick(v, out double bend);
                 if (bend != 0.0) per *= Math.Pow(2.0, -bend / 12.0);
             }
+            else if (_mode == MODE_MED)
+            {
+                var tv = _trackVol;
+                if (tv != null && v.Track < tv.Length) factor = tv[v.Track] / 64.0;
+                if (k.SynOn) { per = k.Per; factor *= MedSoundTick(v, k, ref per); per += k.Bend; }
+            }
             if (per > 0 && k.Fold > 0)
             {
                 double inc = Clk * k.Fold / (Math.Max(_mode == MODE_IT ? 1.0 : _mode == MODE_S3M ? 64.0 : 28.0, per) * _engineRate);
@@ -475,7 +495,7 @@ namespace WDE.PedalTracker
                 if (v.HasPendingTrigger) v.PendingInc = inc; else v.Increment = inc;
             }
             // While the old note is still fading out it keeps its own volume.
-            float vol = (k.TempVol >= 0 ? k.TempVol : k.Vol) / 64f * k.Gain;
+            float vol = (k.TempVol >= 0 && !k.SynOn ? k.TempVol : k.Vol) / 64f * k.Gain;     // no tremolo on synth sounds
             if (_mode == MODE_IT)
             {
                 vol *= k.ChanVol / 64f;
@@ -489,6 +509,7 @@ namespace WDE.PedalTracker
                     return;
                 }
             }
+            if (factor != 1.0) vol *= (float)factor;           // OctaMED: the track's volume, the synth sound's
             if (v.HasPendingTrigger) v.PendingVol = vol; else v.Volume = vol;
         }
 
@@ -498,7 +519,7 @@ namespace WDE.PedalTracker
             // ProTracker and FastTracker 1 look the notes up in the period table.
             int i = (_mode == MODE_PT || _mode == MODE_FT1) && k.Fold == 1 && k.Per == Math.Floor(k.Per) ? Array.IndexOf(Std, (int)k.Per) : -1;
             if (i >= 0 && i + semis < Std.Length) k.ArpPer = Std[i + semis];
-            else k.ArpPer = Whole(k, (_mode == MODE_MED ? k.NotePer : k.Per) * Math.Pow(2.0, -semis / 12.0));
+            else k.ArpPer = Whole(k, k.Per * Math.Pow(2.0, -semis / 12.0));
         }
 
         void PtTick(Voice v, TrackState k, int n, int c, int a, int x, int y)
@@ -547,7 +568,9 @@ namespace WDE.PedalTracker
             bool slide = n > 0 || !MedSkipFirst;
             switch (c)
             {
-                case 0x00: if (n % 3 != 2) Arpeggio(k, n % 3 == 0 ? y : x); else k.ArpPer = k.NotePer; break;
+                case 0x00:                              // x, y, note; as a distance from the note, so slides stay
+                    if (n % 3 != 2 && k.NotePer > 0) MedBend(k, ref k.BendArp, MedArp(v, k.NoteMidi + (n % 3 == 0 ? x : y), k.Fold) - k.NotePer);
+                    break;
                 case 0x01: if (slide) SlideUp(k, a); break;
                 case 0x02: if (slide) SlideDown(k, a); break;
                 case 0x03: if (slide) SlidePorta(k); break;
@@ -561,7 +584,7 @@ namespace WDE.PedalTracker
                         k.VibShift = c == 0x14 ? 6 : 5;
                         if (n == 0) { if (y > 0) k.VibDepth = y; if (x > 0) k.VibSpeed = x; }
                     }
-                    k.Bend += (MedSine(k.VibPos) * k.VibDepth) >> k.VibShift;
+                    MedBend(k, ref k.BendVib, (MedSine(k.VibPos) * k.VibDepth) >> k.VibShift);
                     k.VibPos = (k.VibPos + k.VibSpeed) & 63;
                     break;
                 case 0x07:
@@ -572,18 +595,19 @@ namespace WDE.PedalTracker
                 case 0x0A:
                 case 0x0D: if (slide) SlideVol(k, a); break;
                 case 0x0F:
-                    if ((a == 0xF1 && n == 3) || (a == 0xF3 && (n & 6) != 0)) Fire(v);
-                    else if (a == 0xFE && n == 0) v.TargetGain = 0f;
+                    if ((a == 0xF1 && n == 3) || (a == 0xF3 && n > 0 && (n & 1) == 0)) MedAgain(v, k, n);
+                    else if (a == 0xFE && n == 0) { v.TargetGain = 0f; k.SynOn = false; }
                     break;
-                case 0x11: if (n == 0) SlideUp(k, a); break;
+                case 0x0E: if (n == 0 && k.SynOn) k.SynPos[1] = a; break;
+                case 0x11: if (n == 0) k.Per = Math.Max(28.0, k.Per - a); break;
                 case 0x12: if (n == 0) SlideDown(k, a); break;
-                case 0x13: if (n < 3) k.Bend -= a; break;
+                case 0x13: if (n < 3) MedBend(k, ref k.BendVib, -a); break;
                 case 0x18: if (n == a) k.Vol = 0; break;
                 case 0x1A: if (n == 0) k.Vol = Math.Min(64, k.Vol + a); break;
                 case 0x1B: if (n == 0) k.Vol = Math.Max(0, k.Vol - a); break;
                 case 0x1F:
                     if (k.NoteMidi < 0 || n < x) break;
-                    if ((x > 0 && n == x) || (y > 0 && n % y == 0)) Fire(v);
+                    if (n == x || y > 0 && n % y == 0) MedAgain(v, k, n);
                     break;
             }
         }
@@ -724,7 +748,7 @@ namespace WDE.PedalTracker
         {
             "Arpeggio", "Slide up", "Slide down", "Portamento", "Vibrato", "Portamento + volume slide",
             "Vibrato + volume slide", "Tremolo", "Decay / hold", "Ticks per row", "Volume slide", "Position jump (ignored)",
-            "Set volume", "Volume slide", "Synth jump (ignored)", "Misc: F1 twice, F2 delay, F3 three times, FD pitch only, FE stop note",
+            "Set volume", "Volume slide", "Synth sound: jump to a line of the waveform list", "Misc: F1 twice, F2 delay, F3 three times, FD pitch only, FE stop note",
             "(MIDI, ignored)", "Slide up once", "Slide down once", "Pitch up on ticks 0-2", "Vibrato (ProTracker depth)", "Finetune",
             "Loop (ignored)", "(no effect)", "Cut note at tick", "Sample offset (x256)", "Volume up once", "Volume down once",
             "(MIDI, ignored)", "Next block (ignored)", "Replay line (ignored)", "Delay / retrigger",
@@ -742,7 +766,7 @@ namespace WDE.PedalTracker
         string DescribeModeCmd(int cmd)
         {
             var names = _mode == MODE_MED ? MedCmds : _mode == MODE_S3M ? S3mCmds : _mode == MODE_IT ? ItCmds : _mode == MODE_FT2 ? FtCmds : PtCmds;
-            string s = cmd < names.Length ? names[cmd] : _mode == MODE_MED && cmd == 0x2E ? "Pan: F0 left, 00 centre, 10 right" : "(no effect)";
+            string s = cmd < names.Length ? names[cmd] : _mode == MODE_MED && cmd == 0x2E ? "Pan: F0 left, 00 centre, 10 right" : _mode == MODE_MED && cmd == 0x38 ? "Keep the note held on this row (from Pedal ReTracker)" : "(no effect)";
             if (s.Contains("Pan") && !PanCommandsParam) s += " (Pan Commands is off)";
             return string.Format("{0:X2}  {1}", cmd, s);
         }

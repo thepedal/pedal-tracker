@@ -17,12 +17,29 @@ Its **Mode** sets how patterns are read: Matilde (the default), ProTracker,
 OctaMED, Scream Tracker 3, Impulse Tracker, FastTracker 1 or FastTracker 2. The
 two choices are independent.
 
-> **Status: v2.7.0.** Ringing notes have been tested offline only, against OpenMPT. Panning, the tempo
-> fix of 2.4.1, and converted FastTracker 2 and Impulse Tracker songs with instruments have been checked
-> in ReBuzz: the recordings match the offline tests to 1 step of 16-bit rounding, apart from the volume
-> ramps that 2.7.0 corrects.
+> **Status: v2.8.0.** The OctaMED changes have been tested offline only, against a port of OctaMED's
+> published player routine. Panning, the tempo fix of 2.4.1, ringing notes, and converted FastTracker 2 and
+> Impulse Tracker songs with instruments have been checked in ReBuzz: the recordings match the offline tests.
 
 ---
+
+## What's new in 2.8.0
+
+- **OctaMED's synth and hybrid sounds**, with their volume and waveform lists, and a **hold and decay** for
+  each instrument. They come with songs made by
+  [Pedal ReTracker](https://github.com/thepedal/pedal-retracker) 0.7. See *OctaMED sounds*.
+- **Track volumes**, as in OctaMED, also from Pedal ReTracker.
+- **Two more commands in OctaMED mode:** `0E` jumps in a synth sound's waveform list, and `38` keeps a held
+  note going.
+- **Closer to OctaMED.** Checked tick by tick against the published player routine. These change songs that
+  use them in OctaMED mode:
+  - An arpeggio plays x, y, note (it was y, x, note) and moves along with a slide.
+  - `0F F3` plays the note on every second tick.
+  - `03` and `0F FD` never start a note, and a slide keeps its target when a new note comes.
+  - `08`'s hold isn't started over by a retrigger or a late note.
+  - `15` takes -16 to 15. As `FF` can't be entered, `70`-`7F` stand for -16 to -1.
+  - Some low notes, and finetuned Amiga samples, move by a few cents at most.
+- Every other mode sounds exactly as in 2.7.0.
 
 ## What's new in 2.7.0
 
@@ -311,7 +328,7 @@ Not supported: `08`, `0B`, `0D`, `0E 0x`, `3x`, `6x`, `8x`, `Ex`, `Fx`, and `0F 
 
 | Cmd | Effect |
 |---|---|
-| `00 xy` | Arpeggio: +y, +x, note |
+| `00 xy` | Arpeggio: +x, +y, note |
 | `01 xx` / `02 xx` | Slide up / down |
 | `03 xx` | Portamento to the note |
 | `04 xy` / `14 xy` | Vibrato / vibrato at ProTracker depth |
@@ -321,21 +338,36 @@ Not supported: `08`, `0B`, `0D`, `0E 0x`, `3x`, `6x`, `8x`, `Ex`, `Fx`, and `0F 
 | `09 xx` | Ticks per row (`00` = 32) |
 | `0A xy` / `0D xy` | Volume slide |
 | `0C xx` | Set volume (decimal or hex, see below); 80-C0 is always hex |
-| `0F F1` / `F2` / `F3` | Play twice / delay to tick 3 / play three times |
+| `0E xx` | Synth sound: jump to line xx of its waveform list |
+| `0F F1` / `F2` / `F3` | Play twice / delay to tick 3 / play on every second tick (three times at speed 6) |
 | `0F FD` / `FE` | Change pitch without a new note / stop the note |
 | `11 xx` / `12 xx` | Slide up / down once |
 | `13 xx` | Raise the pitch on the first three ticks |
-| `15 xx` | Finetune, F8-07 |
+| `15 xx` | Finetune, F8-07; `7F` is -1, as `FF` can't be entered |
 | `18 xx` | Cut the note at tick xx |
 | `19 xx` | Start at sample xx * 256 |
 | `1A xx` / `1B xx` | Volume up / down once |
 | `1F xy` | Delay x ticks, then retrigger every y |
+| `38` | Not OctaMED's own: a held note's time doesn't run on this row |
 
-Not supported: tempo and the other `0F` commands, `0B`, `0E`, `10`, `16`, `1C`-`1E`.
+Not supported: tempo and the other `0F` commands, `0B`, `10`, `16`, `1C`-`1E`.
 
 **MED Options** matches the module's settings: whether `0C` is decimal (OctaMED's
 default) or hex, and whether slides also run on the first tick (OctaMED) or skip
 it (as ProTracker does).
+
+#### OctaMED sounds
+
+These settings belong to a wave and are saved with the song. Pedal ReTracker puts them there; there is
+no page for them yet. They only work in OctaMED mode.
+
+- **Hold and decay.** The note is let go after so many ticks, then fades by the decay on each tick, or
+  stops at once if that is 0. The wave number without a note adds a row, and `08` replaces both for one note.
+- **Holding on.** In OctaMED a note stays held when the *next* line has its instrument number and no note.
+  A machine in ReBuzz can't look ahead, so Pedal ReTracker writes `38` on the rows where it matters.
+- **Synth sounds** run two lists while a note plays: one for the volume (steps, slides, a waveform as the
+  envelope), one for the waveform (changes, vibrato, arpeggio, pitch slides). Tremolo does nothing to them.
+- **Hybrid sounds** start with a sample, and the waveform list can change to a waveform.
 
 ### Scream Tracker 3 commands
 

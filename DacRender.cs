@@ -240,6 +240,12 @@ namespace WDE.PedalTracker
 
                 // ── End-of-sample / loop handling (source domain) ────────────
                 bool jumped = false;
+                if (v.Swap && pos >= (loop ? loopEnd : trackEnd))       // an OctaMED synth sound's next waveform
+                {
+                    pos -= loop ? loopEnd : trackEnd;
+                    pos += v.TakeSwap() + padHead; dir = 1; jumped = true;
+                    v.LoopOf(snap, out loopStart, out loopEnd, out loop, out ping);
+                }
                 if (!loop)
                 {
                     if (pos >= trackEnd)

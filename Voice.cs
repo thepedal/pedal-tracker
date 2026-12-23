@@ -53,7 +53,18 @@ namespace WDE.PedalTracker
             start = s.LoopStart + s.PadHead; end = s.LoopEnd + s.PadHead;
             loop = s.Looped && end > start; ping = loop && s.PingPong;
         }
-        public void TakePendingSus() { SusOn = PendingSus; SusPing = PendingSusPing; SusStart = PendingSusStart; SusEnd = PendingSusEnd; }
+        public void TakePendingSus() { Swap = false; SusOn = PendingSus; SusPing = PendingSusPing; SusStart = PendingSusStart; SusEnd = PendingSusEnd; }
+        // OctaMED synth sounds: the waveform to play once this one has gone round
+        public int    Track;
+        public bool   Swap;
+        public int    SwapStart, SwapEnd;
+        /// <summary>Go on with that waveform.  Returns the frame it starts at.</summary>
+        public int TakeSwap()
+        {
+            Swap = false; SusOn = SwapEnd > 0; SusPing = false; SusStart = SwapStart; SusEnd = SwapEnd;
+            PingPongDir = 1; Wrapped = SusOn;
+            return SwapStart;
+        }
         public int    PingPongDir;     // +1 forward, -1 reverse (ping-pong)
 
         public int    LastNoteMidi;    // last triggered MIDI note (for portamento etc)
@@ -164,6 +175,7 @@ namespace WDE.PedalTracker
             PendingPos = v.PendingPos;       PendingInc = v.PendingInc;       PendingVol = v.PendingVol;
             OwnVolume = v.OwnVolume;
             SusOn = v.SusOn; SusPing = v.SusPing; SusStart = v.SusStart; SusEnd = v.SusEnd;
+            Swap = v.Swap; SwapStart = v.SwapStart; SwapEnd = v.SwapEnd;
             PendingSus = v.PendingSus; PendingSusPing = v.PendingSusPing; PendingSusStart = v.PendingSusStart; PendingSusEnd = v.PendingSusEnd;
             OnDac = v.OnDac;                 DacFallback = false;
 
@@ -187,7 +199,7 @@ namespace WDE.PedalTracker
             Snap = null;
             ActiveWaveSlot = 0;
             Pos = 0; Increment = 0;
-            Active = false; InLoop = false; Wrapped = false; SusOn = PendingSus = false;
+            Active = false; InLoop = false; Wrapped = false; SusOn = PendingSus = Swap = false;
             PingPongDir = 1;
             LastNoteMidi = -1;
             Volume = 1f;
@@ -359,6 +371,14 @@ namespace WDE.PedalTracker
                     }
                 }
 
+                // ── The next waveform of an OctaMED synth sound ───────────────
+                if (v.Swap && pos >= (loop ? loopEnd : trackEnd))
+                {
+                    pos -= loop ? loopEnd : trackEnd;
+                    pos += v.TakeSwap() + padHead; dir = 1;
+                    v.LoopOf(snap, out loopStart, out loopEnd, out loop, out ping);
+                }
+
                 // ── End-of-sample / loop handling ─────────────────────────────
                 if (!loop)
                 {
@@ -519,6 +539,7 @@ namespace WDE.PedalTracker
         public float  Gain;                  // wave volumes above 100 %
         public double Per, NotePer, Target;  // period now, as triggered, and the portamento target (0 = none)
         public double ArpPer, Bend;          // this tick's arpeggio period and vibrato offset
+        public double BendArp, BendVib;      // OctaMED: the parts of Bend
         public int    Fold, FoldTry;         // see PeriodOf
         public int    NoteMidi, Fine, StartPos, Offset;
         public int    PortaSpeed;
@@ -559,11 +580,18 @@ namespace WDE.PedalTracker
         public float  VolTo, VolStep;        // volume ramp
         public int    VolLeft;               // samples left of its current step
         public int    InitHold, InitDecay, HoldLeft, Decay, Fade;
+        // OctaMED synth sounds (OctaMed.cs); [0] is the volume list, [1] the waveform list
+        public bool   KeepHold;              // command 38: the hold doesn't run on this row
+        public bool   SynOn, SynFresh;
+        public readonly int[] SynPos = new int[2], SynSpeed = new int[2], SynCount = new int[2], SynWait = new int[2];
+        public int    SynVol, SynVolStep, SynPer, SynPerStep, SynShape;
+        public int    SynEnv, SynEnvPos, SynArp, SynArpPos, SynVibPos, SynVibSpeed, SynVibDepth, SynVibShape;
+        public bool   SynEnvLoop;
         // Impulse Tracker instruments (ItInstruments.cs); EnvPos, PanPos, FadeVol, KeyOff and Av* are shared
         public bool   HardCut, Fading, OffNow, SusArm, EnvHold, PanHold, PitHold;
         public int    PitPos;
         public int    NewNote;               // what the next note does to this one
-        public int    SndMidi, SndWave;      // the note that is playing
+        public int    SndMidi, SndWave, SndFine;     // the note that is playing
         public bool   RungOn;                // the last note has just left the track
         public double FltEnv;                // the filter envelope, 0..64; 64 = none
         // Pan (Panning.cs): 0..256, 128 = centre
@@ -594,7 +622,7 @@ namespace WDE.PedalTracker
         public void Reset()
         {
             Vol = 64; TempVol = -1; Gain = 1f;
-            Per = NotePer = Target = ArpPer = Bend = 0;
+            Per = NotePer = Target = ArpPer = Bend = BendArp = BendVib = 0;
             Fold = FoldTry = 0; NoteMidi = -1; Fine = StartPos = Offset = 0; PortaSpeed = 0;
             VibPos = VibSpeed = VibDepth = VibWave = 0; VibShift = 5;
             TremPos = TremSpeed = TremDepth = TremWave = 0;
@@ -604,10 +632,11 @@ namespace WDE.PedalTracker
             Cutoff = 127; Resonance = 0; FltDirty = false; FltL1 = FltL2 = FltR1 = FltR2 = 0;
             System.Array.Clear(FtMem); FtNote = 0; FtVc = -1; FtIns = KeyOff = FtArp = FtVib = false; NoteSemi = OutPer = 0; OutVol = 64; FtSnap = null; FtFine = 999; FtVk = PortaDir = 0; DefVol = 64; Ins = null;
             FadeVol = 32768; FadeSpeed = 0; EnvTick = 0xFFFF; EnvPos = EnvAmp = EnvStep = 0; AvPos = AvAmp = AvSweep = 0; VolTo = 1f; VolStep = 0; VolLeft = 0;
-            NewNote = 0; SndMidi = SndWave = 0; RungOn = false;
+            NewNote = 0; SndMidi = SndWave = SndFine = 0; RungOn = false;
             InitHold = InitDecay = Decay = Fade = 0; HoldLeft = -1;
             Pan = OutPan = 128; RowPan = DefPan = -1; PanL = PanR = 1f; PanFresh = false;
             BrelloPos = BrelloSpeed = BrelloDepth = BrelloWave = Brello = 0; PanTick = 0xFFFF; PanPos = PanAmp = PanStep = 0;
+            KeepHold = SynOn = SynFresh = false;
             HardCut = Fading = OffNow = SusArm = EnvHold = PanHold = PitHold = false; PitPos = 0; FltEnv = 64;
         }
     }

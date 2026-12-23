@@ -69,6 +69,23 @@ namespace WDE.PedalTracker
         /// <summary>What it does to them: 0 cut, 1 let go, 2 fade.</summary>
         public int   DupAction { get; set; }
 
+        // ── OctaMED (v2.8, OctaMed.cs) ───────────────────────────────────────
+        /// <summary>1 = an OctaMED sound: used in that mode only.</summary>
+        public int   Med { get; set; }
+        /// <summary>Ticks until the note is let go, 0 = never; then what it loses a tick, 0 = stop.
+        /// Of a synth sound: the line its volume list jumps to.</summary>
+        public int   Hold { get; set; }
+        public int   Decay { get; set; }
+        /// <summary>A synth sound's two lists, as in OctaMED, and the ticks each line lasts.</summary>
+        public int[] VolList { get; set; } = Array.Empty<int>();
+        public int[] WaveList { get; set; } = Array.Empty<int>();
+        public int   VolSpeed { get; set; }
+        public int   WaveSpeed { get; set; }
+        /// <summary>Where its waveforms are in the wave: first frame, end, first frame, end, ...
+        /// An end of 0: play from there as the wave itself does, with its loop or to its end.</summary>
+        public int[] Shapes { get; set; } = Array.Empty<int>();
+
+        internal bool Synth       => Shapes.Length >= 2;
         internal int  Points      => Envelope.Length / 2;
         internal int  X(int i)    => Envelope[i * 2];
         internal int  Y(int i)    => Envelope[i * 2 + 1];
@@ -101,8 +118,25 @@ namespace WDE.PedalTracker
                 VolCarry = VolCarry, PanCarry = PanCarry, PitchCarry = PitchCarry,
                 Cutoff = Math.Clamp(Cutoff, -1, 127), Resonance = Math.Clamp(Resonance, -1, 127),
                 WaveSusStart = Math.Max(0, WaveSusStart), WaveSusEnd = Math.Max(0, WaveSusEnd), WaveSusPing = WaveSusPing,
+                Med = Med, Hold = Math.Clamp(Hold, 0, 255), Decay = Math.Clamp(Decay, 0, 255),
+                VolList = CleanList(VolList), WaveList = CleanList(WaveList), VolSpeed = Math.Clamp(VolSpeed, 0, 255), WaveSpeed = Math.Clamp(WaveSpeed, 0, 255),
+                Shapes = CleanShapes(Shapes),
                 NewNote = Math.Clamp(NewNote, 0, 3), DupCheck = Math.Clamp(DupCheck, 0, 3), DupAction = Math.Clamp(DupAction, 0, 2),
             };
+        }
+
+        static int[] CleanList(int[] list) => (list ?? Array.Empty<int>()).Take(256).Select(b => Math.Clamp(b, 0, 255)).ToArray();
+
+        static int[] CleanShapes(int[] list)
+        {
+            var e = (list ?? Array.Empty<int>()).Take(256).ToArray();
+            if (e.Length % 2 == 1) Array.Resize(ref e, e.Length - 1);
+            for (int i = 0; i < e.Length; i += 2)
+            {
+                e[i] = Math.Max(0, e[i]);
+                if (e[i + 1] <= e[i]) e[i + 1] = 0;
+            }
+            return e;
         }
 
         static int[] CleanPoints(int[] points)
@@ -121,22 +155,31 @@ namespace WDE.PedalTracker
     public class TrackerState
     {
         public List<XmInstrument> Instruments { get; set; } = new List<XmInstrument>();
+        /// <summary>OctaMED's track volumes, 0..64; none = all at 64 (v2.8).</summary>
+        public int[] TrackVolumes { get; set; }
     }
 
     public partial class PedalTrackerMachine
     {
         volatile XmInstrument[] _ftInst;        // by wave number; replaced as a whole
         int _ftCount;
+        volatile int[] _trackVol;               // OctaMED mode; null = all at 64
 
         /// <summary>Saved with the song by ReBuzz.  Null when there is nothing to save.</summary>
         public TrackerState MachineState
         {
             get
             {
-                var a = _ftInst;
-                return a == null ? null : new TrackerState { Instruments = a.Where(i => i != null).ToList() };
+                var a = _ftInst; var t = _trackVol;
+                return a == null && t == null ? null
+                    : new TrackerState { Instruments = a == null ? new List<XmInstrument>() : a.Where(i => i != null).ToList(), TrackVolumes = t };
             }
-            set => SetInstruments(value?.Instruments);
+            set
+            {
+                SetInstruments(value?.Instruments);
+                var t = value?.TrackVolumes;
+                _trackVol = t == null || t.Length == 0 ? null : t.Take(16).Select(x => Math.Clamp(x, 0, 64)).ToArray();
+            }
         }
 
         partial void EnsureRinging();           // Ringing.cs; the tests build without it
