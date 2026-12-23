@@ -40,6 +40,20 @@ namespace WDE.PedalTracker
         public bool   Active;          // voice is currently producing audio
         public bool   InLoop;          // we've reached the loop region at least once
         public bool   Wrapped;         // the loop has gone round at least once
+        // Impulse Tracker: a loop that lasts until the note-off, in frames of the wave
+        public bool   SusOn, SusPing;
+        public int    SusStart, SusEnd;
+        public bool   PendingSus, PendingSusPing;
+        public int    PendingSusStart, PendingSusEnd;
+
+        /// <summary>The loop to play now: the sustain loop while it lasts, else the wave's own.</summary>
+        public void LoopOf(WaveSnapshot s, out int start, out int end, out bool loop, out bool ping)
+        {
+            if (SusOn && SusEnd <= s.Length) { start = SusStart + s.PadHead; end = SusEnd + s.PadHead; loop = end > start; ping = loop && SusPing; return; }
+            start = s.LoopStart + s.PadHead; end = s.LoopEnd + s.PadHead;
+            loop = s.Looped && end > start; ping = loop && s.PingPong;
+        }
+        public void TakePendingSus() { SusOn = PendingSus; SusPing = PendingSusPing; SusStart = PendingSusStart; SusEnd = PendingSusEnd; }
         public int    PingPongDir;     // +1 forward, -1 reverse (ping-pong)
 
         public int    LastNoteMidi;    // last triggered MIDI note (for portamento etc)
@@ -149,6 +163,8 @@ namespace WDE.PedalTracker
             PendingSnap = v.PendingSnap;     PendingMidi = v.PendingMidi;
             PendingPos = v.PendingPos;       PendingInc = v.PendingInc;       PendingVol = v.PendingVol;
             OwnVolume = v.OwnVolume;
+            SusOn = v.SusOn; SusPing = v.SusPing; SusStart = v.SusStart; SusEnd = v.SusEnd;
+            PendingSus = v.PendingSus; PendingSusPing = v.PendingSusPing; PendingSusStart = v.PendingSusStart; PendingSusEnd = v.PendingSusEnd;
             OnDac = v.OnDac;                 DacFallback = false;
 
             var d = Dac; Dac = v.Dac; v.Dac = d;
@@ -171,7 +187,7 @@ namespace WDE.PedalTracker
             Snap = null;
             ActiveWaveSlot = 0;
             Pos = 0; Increment = 0;
-            Active = false; InLoop = false; Wrapped = false;
+            Active = false; InLoop = false; Wrapped = false; SusOn = PendingSus = false;
             PingPongDir = 1;
             LastNoteMidi = -1;
             Volume = 1f;
@@ -240,11 +256,8 @@ namespace WDE.PedalTracker
             float[] sL = snap.L;
             float[] sR = snap.R;
             int padHead   = snap.PadHead;
-            int loopStart = snap.LoopStart + padHead;
-            int loopEnd   = snap.LoopEnd   + padHead;
             int trackEnd  = snap.Length    + padHead;
-            bool loop     = snap.Looped && loopEnd > loopStart;
-            bool ping     = loop && snap.PingPong;
+            v.LoopOf(snap, out int loopStart, out int loopEnd, out bool loop, out bool ping);
 
             double pos = v.Pos + padHead;
             double inc = v.Increment;
@@ -318,11 +331,9 @@ namespace WDE.PedalTracker
                         snap = v.Snap;
                         sL = snap.L; sR = snap.R;
                         padHead   = snap.PadHead;
-                        loopStart = snap.LoopStart + padHead;
-                        loopEnd   = snap.LoopEnd   + padHead;
                         trackEnd  = snap.Length    + padHead;
-                        loop      = snap.Looped && loopEnd > loopStart;
-                        ping      = loop && snap.PingPong;
+                        v.TakePendingSus();
+                        v.LoopOf(snap, out loopStart, out loopEnd, out loop, out ping);
                         pos       = v.Pos + padHead;
                         inc       = v.Increment;
                         dir       = v.PingPongDir;
@@ -547,6 +558,10 @@ namespace WDE.PedalTracker
         public int    AvPos, AvAmp, AvSweep; // auto-vibrato
         public float  VolTo, VolStep;        // volume ramp
         public int    InitHold, InitDecay, HoldLeft, Decay, Fade;
+        // Impulse Tracker instruments (ItInstruments.cs); EnvPos, PanPos, FadeVol, KeyOff and Av* are shared
+        public bool   HardCut, Fading, OffNow, SusArm, EnvHold, PanHold, PitHold;
+        public int    PitPos;
+        public double FltEnv;                // the filter envelope, 0..64; 64 = none
         // Pan (Panning.cs): 0..256, 128 = centre
         public int    Pan, OutPan;           // as set, and as heard (panbrello, envelope)
         public int    RowPan;                // this row's Pan column, -1 = none
@@ -574,6 +589,7 @@ namespace WDE.PedalTracker
             InitHold = InitDecay = Decay = Fade = 0; HoldLeft = -1;
             Pan = OutPan = 128; RowPan = DefPan = -1; PanL = PanR = 1f; PanFresh = false;
             BrelloPos = BrelloSpeed = BrelloDepth = BrelloWave = Brello = 0; PanTick = 0xFFFF; PanPos = PanAmp = PanStep = 0;
+            HardCut = Fading = OffNow = SusArm = EnvHold = PanHold = PitHold = false; PitPos = 0; FltEnv = 64;
         }
     }
 }

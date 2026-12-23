@@ -121,6 +121,7 @@ namespace WDE.PedalTracker
             var k = v.Trk;
             bool med = _mode == MODE_MED, s3m = Letters;
             int oldVol = v.Trk.Vol;
+            bool waved = v.HasNewWave;
             int note = v.HasNewNote ? v.PendingNote : 0;
             v.HasNewNote = false;
 
@@ -144,7 +145,18 @@ namespace WDE.PedalTracker
             }
 
             k.DelayTick = -1; k.RetrigTicks = 0; k.DelayRetrig = k.DelayNote = false; k.DelayVol = -1;
-            k.RowNote = note > 0;
+            // Impulse Tracker: a wave number alone starts a note that has ended
+            // again, unless a note cut ended it.  On one let go it starts the
+            // envelopes over, if Old Effects is set (Compatible Gxx beside a
+            // portamento); so does one beside a note-off.
+            bool slide = v.ActiveCmd[0] is G or L_ || v.ActiveCmd[1] is G or L_, again = slide ? ItCompatG : ItOld;
+            if (_mode == MODE_IT && waved && !slide) { k.AvPos = 0; k.AvAmp = 0; }
+            if (_mode == MODE_IT && waved && (note == 0 || note == 0xFF && again) && k.NoteMidi > 0 && !k.HardCut)
+            {
+                if (!v.HasPendingTrigger && (!v.Active || v.TargetGain <= 0f)) { if (!(slide && !ItCompatG && k.Fading && k.FadeVol <= 0)) note = -1; }
+                else if (k.Ins != null && (note != 0 || (k.KeyOff || k.Fading) && again)) { bool off0 = k.KeyOff, fade = k.Fading; ItStart(v, true); k.KeyOff = off0; k.Fading = fade; }
+            }
+            k.RowNote = note != 0;
             if (note > 0 && _mode != MODE_IT) k.RetrigCnt = 0;
             bool porta = false, keepPitch = false, off = false;
             int offset = -1;
@@ -210,7 +222,8 @@ namespace WDE.PedalTracker
             if (med) offset = k.Offset;
 
             if (note == 0xFF) { off = true; note = 0; k.DelayTick = -1; }
-            if (off)
+            if (off && _mode == MODE_IT) ItKeyOff(v);
+            else if (off)
             {
                 v.TargetGain = 0f; v.HasPendingTrigger = false; v.PendingSnap = null;
                 k.HoldLeft = -1;
@@ -219,17 +232,30 @@ namespace WDE.PedalTracker
             if (s3m && k.DelayTick > 0) { k.DelayVol = k.Vol; k.Vol = oldVol; }
             if (note == 0) { if (!k.DelayRetrig && !s3m) k.DelayTick = -1; return; }
 
-            int midi = MidiFromBuzzNote((byte)note);
+            int midi = note < 0 ? k.NoteMidi : MidiFromBuzzNote((byte)note);
             if ((porta || keepPitch) && v.Active && v.Snap != null)
             {
                 double p = PeriodOf(v, midi, out _, k.Fold);
                 if (p > 0) { if (keepPitch) { k.Per = p; k.NoteMidi = midi; } else k.Target = p; }
+                if (_mode == MODE_IT && (waved || offset >= 0))
+                {
+                    // Another sample takes over from its start (a sample offset moves within the same one), at the pitch the old one had reached.
+                    var snap = WavetableAccess.PickLayerForNote(EnsureWaveSnapshots(v.ActiveWaveSlot), midi);
+                    var i = ItInstrumentOf(v.ActiveWaveSlot);
+                    bool other = snap != null && (offset >= 0 || !SameSample(snap, v.HasPendingTrigger ? v.PendingSnap : v.Snap)), ins = (i?.Group ?? 0) != (k.Ins?.Group ?? 0);
+                    if (waved && (other || ins || ItCompatG)) ItStart(v, !other, !ItCompatG);
+                    if (other && p > 0)
+                    {
+                        double per = k.Per; int vib = k.VibPos; k.NoteMidi = midi; k.StartPos = Math.Max(0, offset);
+                        Fire(v); k.Per = per; k.Target = p; k.VibPos = vib;
+                    }
+                }
                 return;
             }
             k.NoteMidi = midi;
             k.DelayNote = k.DelayTick > 0;
             k.StartPos = Math.Max(0, offset);
-            if (k.DelayTick < 0) Fire(v);
+            if (k.DelayTick < 0) { if (_mode == MODE_IT) ItStart(v); Fire(v); }
         }
 
         // ── Notes ────────────────────────────────────────────────────────────
@@ -277,6 +303,10 @@ namespace WDE.PedalTracker
             return p * fold;
         }
 
+        // Two waves with the same sound in them: instruments often share a sample.
+        static bool SameSample(WaveSnapshot a, WaveSnapshot b)
+            => ReferenceEquals(a, b) || b != null && a.Length == b.Length && a.Looped == b.Looped && a.LoopStart == b.LoopStart && a.LoopEnd == b.LoopEnd && a.L.AsSpan().SequenceEqual(b.L);
+
         void Fire(Voice v)
         {
             var k = v.Trk;
@@ -285,12 +315,12 @@ namespace WDE.PedalTracker
             if (snap == null) { _triggerFailNoSnap++; return; }
             if (_emulation && snap.Device == null) EnsureDevices(EnsureWaveSnapshots(v.ActiveWaveSlot));
 
-            k.Fold = k.FoldTry;
+            k.Fold = k.FoldTry; k.HardCut = false;
             k.Per = k.NotePer = per;
             if (_mode != MODE_FT2) k.Target = 0;
-            if (_mode == MODE_IT) { k.VibPos = 0; k.TremPos = 0; k.Brello = 0; }
+            if (_mode == MODE_IT) { k.VibPos = 0; k.Brello = 0; }      // the tremolo runs on
             if (_mode == MODE_MED || (k.VibWave < 4 && _mode != MODE_FT2)) k.VibPos = 0;
-            if (_mode == MODE_MED || (k.TremWave < 4 && _mode != MODE_FT2)) k.TremPos = 0;
+            if (_mode == MODE_MED || (k.TremWave < 4 && _mode != MODE_FT2 && _mode != MODE_IT)) k.TremPos = 0;
             k.HoldLeft = _mode == MODE_MED && k.InitHold > 0 ? k.InitHold : -1;
             k.Decay = k.InitDecay; k.Fade = 0;
             k.Gain = Math.Max(1f, snap.Volume);
@@ -309,6 +339,9 @@ namespace WDE.PedalTracker
             bool sounding = v.Active && v.CurrentGain > 1e-3f;
             _triggerSuccess++;
 
+            bool sus = _mode == MODE_IT && k.SusArm;
+            v.PendingSus = sus;
+            if (sus) { v.PendingSusStart = k.Ins.WaveSusStart; v.PendingSusEnd = k.Ins.WaveSusEnd; v.PendingSusPing = k.Ins.WaveSusPing != 0; }
             if (sounding && RetriggerParam == 0)
             {
                 // Soft: Render() fades the old note over 64 samples, then fires.
@@ -318,6 +351,7 @@ namespace WDE.PedalTracker
                 return;
             }
 
+            v.TakePendingSus();
             v.Snap = snap;
             v.LastNoteMidi = k.NoteMidi; v.CurrentMidi = k.NoteMidi;
             v.Pos = pos; v.PingPongDir = 1; v.InLoop = false; v.Wrapped = false;
@@ -396,14 +430,20 @@ namespace WDE.PedalTracker
             if (n > 0 && n == k.DelayTick && !k.DelayRetrig)
             {
                 if (k.DelayVol >= 0) { k.Vol = k.DelayVol; k.DelayVol = -1; }
-                if (!Letters || k.DelayNote) Fire(v);
+                if (!Letters || k.DelayNote) { if (_mode == MODE_IT) ItStart(v); Fire(v); }
             }
 
             for (int s = 0; s < Voice.CMD_SLOTS; s++)
             {
                 int c = v.ActiveCmd[s], a = v.ActiveArg[s];
                 PanCommand(k, n, c, a, a >> 4, a & 15);
-                if (_mode == MODE_IT) { ItTick(v, k, n, c, a, a >> 4, a & 15); continue; }
+                if (_mode == MODE_IT)
+                {
+                    // SDx delays the row's other command as well.
+                    int late = k.DelayTick > 0 && c != S_ ? k.DelayTick : 0;
+                    if (n >= late) ItTick(v, k, n - late, c, a, a >> 4, a & 15);
+                    continue;
+                }
                 if (_mode == MODE_S3M) { S3mTick(v, k, n, c, a, a >> 4, a & 15); continue; }
                 if (c == 0 && a == 0) continue;
                 if (_mode == MODE_MED) MedTick(v, k, n, c, a, a >> 4, a & 15);
@@ -412,7 +452,13 @@ namespace WDE.PedalTracker
 
             // Hand the result to the renderer.
             double per = (k.ArpPer > 0 ? k.ArpPer : k.Per) + k.Bend;
-            if (_mode == MODE_IT) per = ItPeriod(k, per);
+            double factor = 1.0;
+            if (_mode == MODE_IT)
+            {
+                per = ItPeriod(k, per);
+                factor = ItInstrumentTick(v, out double bend);
+                if (bend != 0.0) per *= Math.Pow(2.0, -bend / 12.0);
+            }
             if (per > 0 && k.Fold > 0)
             {
                 double inc = Clk * k.Fold / (Math.Max(_mode == MODE_IT ? 1.0 : _mode == MODE_S3M ? 64.0 : 28.0, per) * _engineRate);
@@ -421,7 +467,19 @@ namespace WDE.PedalTracker
             }
             // While the old note is still fading out it keeps its own volume.
             float vol = (k.TempVol >= 0 ? k.TempVol : k.Vol) / 64f * k.Gain;
-            if (_mode == MODE_IT) vol *= k.ChanVol / 64f;
+            if (_mode == MODE_IT)
+            {
+                vol *= k.ChanVol / 64f;
+                if (k.Ins != null)
+                {
+                    // Ramped, as in FastTracker 2 mode: envelopes move on every tick.
+                    k.VolTo = vol * (float)factor; k.VolStep = 0;
+                    if (v.HasPendingTrigger) v.PendingVol = k.VolTo;
+                    else if (RetriggerParam != 0 || v.CurrentGain < 1e-3f) v.Volume = k.VolTo;
+                    else k.VolStep = Math.Abs(k.VolTo - v.Volume) * FT_CHUNK / Math.Max(FT_CHUNK, (float)_engineRate / 200f);
+                    return;
+                }
+            }
             if (v.HasPendingTrigger) v.PendingVol = vol; else v.Volume = vol;
         }
 
@@ -633,7 +691,7 @@ namespace WDE.PedalTracker
                     if (!v.Active) continue;
                     any = true;
                     int hold = FadeLeft(v);
-                    if (_mode == MODE_FT2) FtRender(t, v, L[t], R[t], len, interp, emulate, in dac, at);
+                    if (_mode == MODE_FT2 || (_mode == MODE_IT && v.Trk.Ins != null)) FtRender(t, v, L[t], R[t], len, interp, emulate, in dac, at);
                     else RenderVoice(t, v, L[t], R[t], len, interp, emulate, in dac, at);
                     if (_mode == MODE_IT) ItFilter(v.Trk, L[t], R[t], at, len);
                     ApplyPan(v, L[t], R[t], at, len, hold);

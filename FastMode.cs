@@ -151,6 +151,7 @@ namespace WDE.PedalTracker
             if (snap == null) { Fire(v); return; }              // counts the miss
             var ins = _ftInst;
             k.Ins = ins != null && v.ActiveWaveSlot < ins.Length ? ins[v.ActiveWaveSlot] : null;
+            if (k.Ins != null && k.Ins.It != 0) k.Ins = null;
             k.DefPan = k.Ins?.Pan ?? -1;
             k.DefVol = Math.Clamp((int)Math.Round(snap.Volume * 64.0), 0, 64);
             k.FtSnap = snap; k.FtFine = k.Fine;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 thepedal
 //
-// Pedal Tracker - FastTracker 2 instrument settings (v2.4): the volume
+// Pedal Tracker - FastTracker 2 and Impulse Tracker instrument settings (v2.4): the volume
 // envelope, fade-out, auto-vibrato and pan of each wave.  ReBuzz saves them with the
 // song through the MachineState property.
 
@@ -35,6 +35,34 @@ namespace WDE.PedalTracker
         public int   PanLoopStart { get; set; } = -1;
         public int   PanLoopEnd { get; set; } = -1;
 
+        // ── Impulse Tracker (v2.6, ItInstruments.cs) ─────────────────────────
+        /// <summary>1 = an Impulse Tracker instrument: used in that mode only.</summary>
+        public int   It { get; set; }
+        /// <summary>Waves of the same instrument share a number, for Carry.</summary>
+        public int   Group { get; set; }
+        /// <summary>Volume of instrument and sample, 8192 = full.</summary>
+        public int   Level { get; set; } = 8192;
+        /// <summary>The sustain points are loops here: last point; -1 = the same as the first.</summary>
+        public int   SustainEnd { get; set; } = -1;
+        public int   PanSustainEnd { get; set; } = -1;
+        /// <summary>Pitch, 32 = none, 2 to a semitone; or the filter's cutoff.</summary>
+        public int[] PitchEnvelope { get; set; } = Array.Empty<int>();
+        public int   PitchSustain { get; set; } = -1;
+        public int   PitchSustainEnd { get; set; } = -1;
+        public int   PitchLoopStart { get; set; } = -1;
+        public int   PitchLoopEnd { get; set; } = -1;
+        public int   PitchIsFilter { get; set; }
+        public int   VolCarry { get; set; }
+        public int   PanCarry { get; set; }
+        public int   PitchCarry { get; set; }
+        /// <summary>Filter settings of a new note, 0..127; -1 = leave them.</summary>
+        public int   Cutoff { get; set; } = -1;
+        public int   Resonance { get; set; } = -1;
+        /// <summary>The sample's sustain loop, in frames; no loop when the end is not after the start.</summary>
+        public int   WaveSusStart { get; set; }
+        public int   WaveSusEnd { get; set; }
+        public int   WaveSusPing { get; set; }
+
         internal int  Points      => Envelope.Length / 2;
         internal int  X(int i)    => Envelope[i * 2];
         internal int  Y(int i)    => Envelope[i * 2 + 1];
@@ -49,6 +77,9 @@ namespace WDE.PedalTracker
             int n = e.Length / 2, m = q.Length / 2;
             bool loop = LoopStart >= 0 && LoopEnd >= LoopStart && LoopEnd < n;
             bool panLoop = PanLoopStart >= 0 && PanLoopEnd >= PanLoopStart && PanLoopEnd < m;
+            var c = CleanPoints(PitchEnvelope); int o = c.Length / 2;
+            bool pitLoop = PitchLoopStart >= 0 && PitchLoopEnd >= PitchLoopStart && PitchLoopEnd < o;
+            int End(int first, int last, int count) => first < 0 || first >= count ? -1 : last >= first && last < count ? last : first;
             return new XmInstrument
             {
                 Wave = Wave, Envelope = e, Sustain = Sustain < n ? Math.Max(-1, Sustain) : -1,
@@ -57,6 +88,13 @@ namespace WDE.PedalTracker
                 VibSweep = Math.Clamp(VibSweep, 0, 255), VibDepth = Math.Clamp(VibDepth, 0, 255), VibRate = Math.Clamp(VibRate, 0, 255),
                 Pan = Math.Clamp(Pan, -1, 255), PanEnvelope = q, PanSustain = PanSustain < m ? Math.Max(-1, PanSustain) : -1,
                 PanLoopStart = panLoop ? PanLoopStart : -1, PanLoopEnd = panLoop ? PanLoopEnd : -1,
+                It = It, Group = Group, Level = Math.Clamp(Level, 0, 8192),
+                SustainEnd = End(Sustain, SustainEnd, n), PanSustainEnd = End(PanSustain, PanSustainEnd, m),
+                PitchEnvelope = c, PitchSustain = PitchSustain < o ? Math.Max(-1, PitchSustain) : -1, PitchSustainEnd = End(PitchSustain, PitchSustainEnd, o),
+                PitchLoopStart = pitLoop ? PitchLoopStart : -1, PitchLoopEnd = pitLoop ? PitchLoopEnd : -1, PitchIsFilter = PitchIsFilter,
+                VolCarry = VolCarry, PanCarry = PanCarry, PitchCarry = PitchCarry,
+                Cutoff = Math.Clamp(Cutoff, -1, 127), Resonance = Math.Clamp(Resonance, -1, 127),
+                WaveSusStart = Math.Max(0, WaveSusStart), WaveSusEnd = Math.Max(0, WaveSusEnd), WaveSusPing = WaveSusPing,
             };
         }
 

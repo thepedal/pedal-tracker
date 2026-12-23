@@ -18,8 +18,8 @@
 // k.Per is a period on Scream Tracker's clock, not rounded, so Period and
 // pitch can both be slid.
 //
-// Not here: instruments (envelopes, new note actions, fade-out).  A
-// track plays one note at a time.
+// Instruments are in ItInstruments.cs.  A track plays one note at a time, so
+// there are no new note actions.
 
 using System;
 
@@ -73,11 +73,6 @@ namespace WDE.PedalTracker
                     if (x > 0) k.BrelloSpeed = x;
                     if (y > 0) k.BrelloDepth = y;
                     break;
-                case Z:
-                    if (a < 0x80) k.Cutoff = a;
-                    else if (a < 0x90) k.Resonance = y * 8;
-                    k.FltDirty = true;
-                    break;
             }
         }
 
@@ -130,6 +125,11 @@ namespace WDE.PedalTracker
         {
             switch (c)
             {
+                case 0x1B:                              // the special notes: 00 cut, 01 fade
+                    if (n > 0) break;
+                    if (a == 0) { k.HardCut = true; v.TargetGain = 0f; v.HasPendingTrigger = false; v.PendingSnap = null; }
+                    else if (a == 1) k.Fading = true;
+                    break;
                 case D: k.Vol = ItVolSlide(k.Vol, n, x, y); break;
                 case E: ItSlide(k, n, a, -1); break;
                 case F: ItSlide(k, n, a, +1); break;
@@ -154,6 +154,7 @@ namespace WDE.PedalTracker
                     if (n == 0 && k.RowNote) { k.RetrigCnt = Math.Max(1, y); break; }
                     if (--k.RetrigCnt > 0) break;
                     k.RetrigCnt = Math.Max(1, y);
+                    if (!v.HasPendingTrigger && (!v.Active || v.TargetGain <= 0f)) break;      // a note that has ended stays ended
                     k.Vol = RetrigVol(k.Vol, x); k.StartPos = 0;
                     Fire(v);
                     break;
@@ -161,7 +162,14 @@ namespace WDE.PedalTracker
                     k.TempVol = Math.Clamp(k.Vol + ItWave(k.TremWave, k.TremPos) * k.TremDepth / 32, 0, 64);
                     if (n > 0 || !ItOld) k.TremPos = (k.TremPos + k.TremSpeed * 4) & 255;
                     break;
+                case Z:                                 // after the instrument's own setting
+                    if (n > 0) break;
+                    if (a < 0x80) k.Cutoff = a;
+                    else if (a < 0x90) k.Resonance = y * 8;
+                    k.FltDirty = true;
+                    break;
                 case S_:
+                    if (x == 0x7 && n == 0) ItSwitch(k, y);
                     if (x == 0xC && n == Math.Max(1, y)) { v.TargetGain = 0f; v.HasPendingTrigger = false; v.PendingSnap = null; }
                     break;
             }
@@ -174,11 +182,12 @@ namespace WDE.PedalTracker
         // ── The filter: two poles, resonant ──────────────────────────────────
         void ItFilter(TrackState k, float[] L, float[] R, int at, int n)
         {
-            if (k.Cutoff >= 127 && k.Resonance == 0) { k.FltL1 = k.FltL2 = k.FltR1 = k.FltR2 = 0; k.FltDirty = true; return; }
+            double cutoff = k.Cutoff * k.FltEnv / 64.0;
+            if (cutoff >= 127 && k.Resonance == 0) { k.FltL1 = k.FltL2 = k.FltR1 = k.FltR2 = 0; k.FltDirty = true; return; }
             if (k.FltDirty)
             {
                 k.FltDirty = false;
-                double hz = Math.Min(110.0 * Math.Pow(2.0, 0.25 + k.Cutoff / 24.0), _engineRate * 0.45);
+                double hz = Math.Min(110.0 * Math.Pow(2.0, 0.25 + cutoff / 24.0), _engineRate * 0.45);
                 double damp = Math.Pow(10.0, -k.Resonance * 24.0 / 128.0 / 20.0);
                 double r = _engineRate / (2.0 * Math.PI * hz), d = damp * r + damp - 1.0, e = r * r, g = 1.0 / (1.0 + d + e);
                 k.FltA = g; k.FltB = (d + e + e) * g; k.FltC = -e * g;
@@ -201,7 +210,7 @@ namespace WDE.PedalTracker
             "L  Portamento + volume slide", "M  Channel volume 00-40", "N  Channel volume slide", "O  Sample offset (x256)",
             "P  Pan slide", "Q  Retrigger + volume", "R  Tremolo", "S  Extended", "T  Tempo (ignored)", "U  Fine vibrato",
             "V  Global volume (ignored)", "W  Global volume slide (ignored)", "X  Pan 00-FE", "Y  Panbrello",
-            "Z  Filter: 00-7F cutoff, 80-8F resonance",
+            "Z  Filter: 00-7F cutoff, 80-8F resonance", "Note: 00 cut, 01 fade",
         };
     }
 }

@@ -133,11 +133,8 @@ namespace WDE.PedalTracker
             // Source-side locals (for loops and the dry path).
             float[] sL = snap.L, sR = snap.R;
             int  padHead   = snap.PadHead;
-            int  loopStart = snap.LoopStart + padHead;
-            int  loopEnd   = snap.LoopEnd   + padHead;
             int  trackEnd  = snap.Length    + padHead;
-            bool loop      = snap.Looped && loopEnd > loopStart;
-            bool ping      = loop && snap.PingPong;
+            v.LoopOf(snap, out int loopStart, out int loopEnd, out bool loop, out bool ping);
 
             // Device-side locals.
             float[] dL = dev.L, dR = dev.R;
@@ -200,11 +197,9 @@ namespace WDE.PedalTracker
                         snap = v.Snap;
                         sL = snap.L; sR = snap.R;
                         padHead   = snap.PadHead;
-                        loopStart = snap.LoopStart + padHead;
-                        loopEnd   = snap.LoopEnd   + padHead;
                         trackEnd  = snap.Length    + padHead;
-                        loop      = snap.Looped && loopEnd > loopStart;
-                        ping      = loop && snap.PingPong;
+                        v.TakePendingSus();
+                        v.LoopOf(snap, out loopStart, out loopEnd, out loop, out ping);
                         pos       = v.Pos + padHead;
                         inc       = v.Increment;
                         dir       = 1;

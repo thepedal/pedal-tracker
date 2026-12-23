@@ -17,12 +17,28 @@ Its **Mode** sets how patterns are read: Matilde (the default), ProTracker,
 OctaMED, Scream Tracker 3, Impulse Tracker, FastTracker 1 or FastTracker 2. The
 two choices are independent.
 
-> **Status: v2.5.0.** Panning has been tested offline only. With no pan in use, the output is
-> bit-identical to 2.4.1 in every mode. The tempo fix of 2.4.1 and a converted FastTracker 2 test
-> song with envelopes, slides and tempo changes have been checked in ReBuzz against the offline
-> tests: the recordings match to 1 step of 16-bit rounding.
+> **Status: v2.6.0.** The Impulse Tracker instruments have been tested offline only, against OpenMPT.
+> Outside Impulse Tracker mode the output is bit-identical to 2.5.0. Panning, the tempo fix of 2.4.1
+> and a converted FastTracker 2 test song have been checked in ReBuzz against the offline tests: the
+> recordings match to 1 step of 16-bit rounding.
 
 ---
+
+## What's new in 2.6.0
+
+- **Impulse Tracker instruments**: volume, pan and pitch or filter envelopes, with sustain loops and
+  carry, fade-out, auto-vibrato, filter settings and sustain loops of samples. They come with songs
+  made by [Pedal ReTracker](https://github.com/thepedal/pedal-retracker). See *Impulse Tracker instruments*.
+- **S77 to S7C** pause and resume the envelopes, and the new command `1B` stands for two notes that
+  ReBuzz doesn't have: `00` note cut, `01` note fade.
+- **Closer to Impulse Tracker.** These change songs that use them in Impulse Tracker mode:
+  - A wave number alone starts a note again that has ended. After a note cut it doesn't.
+  - A portamento to another wave goes on with the new wave, unless Compatible Gxx is on. Beside a
+    sample offset, the portamento jumps to that place.
+  - A note delay (`SDx`) delays the row's other command too.
+  - Retrigger (`Q`) leaves a note that has ended alone.
+  - Tremolo runs on through new notes.
+- Every other mode sounds exactly as in 2.5.0.
 
 ## What's new in 2.5.0
 
@@ -349,7 +365,9 @@ As in Scream Tracker 3 mode, commands are letters by number. The differences:
 | `13 1x` | S1 | Glissando: portamento moves in semitones |
 | `13 Ax` | SA | Adds x * 65536 to sample offsets |
 | `13 Cx` / `13 Dx` | SC / SD | Cut / delay. `C0` and `D0` count as 1 tick |
+| `13 7x` | S7 | `7` / `8` pause / resume the volume envelope, `9` / `A` the pan, `B` / `C` the pitch or filter |
 | `1A xx` | Z | Filter: `00`-`7F` cutoff, `80`-`8F` resonance. `7F` with no resonance is off |
+| `1B 00` / `1B 01` | | Note cut / note fade |
 
 A, G, H, J, K, L, R, U, S3 and S4 are as in Scream Tracker 3. Vibrato and tremolo
 also run on the first tick, unless Old Effects is on. A `00` argument repeats that
@@ -359,9 +377,23 @@ own with Compatible Gxx).
 **Volume column effects** go in the second command column. **IT Options** should match
 the module: linear or Amiga slides, Old Effects, and Compatible Gxx.
 
-Not supported: instruments (envelopes, new note actions, fade-outs), sustain loops,
-and B, C, T, V, W (song-wide), S9 (surround), S6, S7, SB, SE and SF. A
-track plays one note at a time.
+Not supported: new note actions, and B, C, T, V, W (song-wide), S9 (surround),
+S6, S70 to S76, SB, SE and SF. A track plays one note at a time.
+
+#### Impulse Tracker instruments
+
+These settings belong to a wave and are saved with the song. Pedal ReTracker puts them
+there; there is no page for them yet. A wave without them plays as it always did, and a
+note-off stops it.
+
+- A **note-off** lets go of the envelopes' sustain and of the sample's sustain loop. The note
+  fades if it has no volume envelope, if that envelope loops, or once the envelope has ended.
+- A **note** starts the envelopes over, with or without a wave number. With carry they go on
+  where they were, unless the last note was let go.
+- A **wave number alone** after a note-off starts the envelopes over if Old Effects is on.
+  Beside a portamento, Compatible Gxx decides instead.
+- The **filter envelope** scales the cutoff of `Zxx` or of the instrument.
+- Volumes move in small steps between ticks, as in FastTracker 2 mode.
 
 ### FastTracker 1 commands
 
@@ -805,9 +837,10 @@ referenced from the install folder).
 | `Voice.cs` | per-track voice state and the clean renderer |
 | `TrackerModes.cs` | the ProTracker, FastTracker 1, OctaMED and Scream Tracker 3 modes: ticks, periods and commands |
 | `ImpulseMode.cs` | Impulse Tracker mode: its commands and filter |
+| `ItInstruments.cs` | Impulse Tracker instruments: envelopes, fade-out, auto-vibrato |
 | `FastMode.cs` | FastTracker 2 mode: its commands, periods and envelopes |
 | `Panning.cs` | track pan: the laws, the pan commands and the ramp |
-| `Instruments.cs` | instrument settings: the `.xm` reader, and saving with the song |
+| `Instruments.cs` | instrument settings of both kinds: the `.xm` reader, and saving with the song |
 | `Interpolation.cs` | six interpolation kernels, including the sinc tables |
 | `Wavetable.cs` | wave snapshots, multi-layer aware |
 | `MatildeImport.cs` | pattern import |
